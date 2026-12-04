@@ -1,0 +1,597 @@
+// Child processes (zc/proc.h): quoting, program search, environment, async spawn (capture, stdin pipe, callbacks,
+// tree kill) and proc_run (stdin bytes, stderr, limits, cancel, timeout), detached spawns. Starts only cmd.exe and
+// this exe with a helper flag (os_proc_helper below).
+#include "zc/proc.h"
+#include "zc/json.h"
+#include "zc/str.h"
+#include "zc/test.h"
+#include "zc/timer.h"
+#include <windows.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+// ---- helper child modes -------------------------------------------------------------------------------
+
+static void out_raw(DWORD which, const char* s, u32 n) {
+    DWORD put = 0;
+    WriteFile(GetStdHandle(which), s, n, &put, nullptr);
+}
+
+TEST_EARLY(os_proc_helper) {
+    if (argc < 2) return -1;
+    const wchar_t* mode = argv[1];
+    if (!wcscmp(mode, L"--zc-os-cat")) {          // stdin -> stdout
+        char buf[65536];
+        DWORD got = 0;
+        while (ReadFile(GetStdHandle(STD_INPUT_HANDLE), buf, sizeof(buf), &got, nullptr) && got) out_raw(STD_OUTPUT_HANDLE, buf, got);
+        return 0;
+    }
+    if (!wcscmp(mode, L"--zc-os-big") && argc >= 3) {     // N bytes of a pattern on stdout
+        u64 n = _wcstoui64(argv[2], nullptr, 10);
+        char buf[4096];
+        for (u32 i = 0; i < sizeof(buf); ++i) buf[i] = (i % 64 == 63) ? '\n' : (char)('a' + i % 26);
+        while (n) {
+            const u32 k = n < sizeof(buf) ? (u32)n : (u32)sizeof(buf);
+            DWORD put = 0;
+            if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), buf, k, &put, nullptr) || !put) return 3;
+            n -= put;
+        }
+        return 0;
+    }
+    if (!wcscmp(mode, L"--zc-os-err") && argc >= 4) {     // "out" on stdout, TEXT on stderr, exit CODE
+        char t[512];
+        utf8_from_wide(t, sizeof(t), argv[2]);
+        out_raw(STD_OUTPUT_HANDLE, "out\n", 4);
+        out_raw(STD_ERROR_HANDLE, t, (u32)strlen(t));
+        return _wtoi(argv[3]);
+    }
+    if (!wcscmp(mode, L"--zc-os-sleep") && argc >= 3) {
+        Sleep((DWORD)_wtoi(argv[2]));
+        return 0;
+    }
+    if (!wcscmp(mode, L"--zc-os-env") && argc >= 3) {     // value of NAME, or <unset>
+        wchar_t v[4096];
+        const DWORD n = GetEnvironmentVariableW(argv[2], v, ARRAY_COUNT(v));
+        char v8[8192];
+        if (!n || n >= ARRAY_COUNT(v)) str_copy(v8, sizeof(v8), "<unset>");
+        else utf8_from_wide(v8, sizeof(v8), v);
+        out_raw(STD_OUTPUT_HANDLE, v8, (u32)strlen(v8));
+        return 0;
+    }
+    if (!wcscmp(mode, L"--zc-os-args")) {     // argv[2..] as UTF-8 lines framed by '|'
+        for (int i = 2; i < argc; ++i) {
+            char* a = utf8_dup(argv[i]);
+            out_raw(STD_OUTPUT_HANDLE, "|", 1);
+            if (a) out_raw(STD_OUTPUT_HANDLE, a, (u32)strlen(a));
+            out_raw(STD_OUTPUT_HANDLE, "|\n", 2);
+            free(a);
+        }
+        return 0;
+    }
+    if (!wcscmp(mode, L"--zc-os-touch") && argc >= 3) {   // creates the file (detached spawn check)
+        HANDLE h = CreateFileW(argv[2], GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return 2;
+        CloseHandle(h);
+        return 0;
+    }
+    return -1;
+}
+
+static const char* self_exe8() {
+    static char exe[PATH_CAP];
+    if (!exe[0]) utf8_from_wide(exe, sizeof(exe), test_self_exe());
+    return exe;
+}
+
+// ---- quoting --------------------------------------------------------------------------------------------
+
+TEST(test_os_proc_quote, "os/proc: command-line quoting (UTF-8 and UTF-16)") {
+    struct Row { const char* arg; const char* expect; };
+    static const Row rows[] = {
+        { "a", "a" },
+        { "plain", "plain" },
+        { "a b", "\"a b\"" },
+        { "a\"b", "\"a\\\"b\"" },
+        { "say \"hi\"", "\"say \\\"hi\\\"\"" },
+        { "a\\", "a\\" },
+        { "a b\\", "\"a b\\\\\"" },
+        { "a\\\"b", "\"a\\\\\\\"b\"" },
+        { "", "\"\"" },
+        { "C:\\Program Files\\x.exe", "\"C:\\Program Files\\x.exe\"" },
+        { "C:\\dir with space\\", "\"C:\\dir with space\\\\\"" },
+        { "back\\\\slash", "back\\\\slash" },
+        { "tab\there", "\"tab\there\"" },
+    };
+    for (const Row& r : rows) {
+        Vec<char> cmd = {};
+        cmdline_arg(&cmd, r.arg);
+        CHECKF(cmd.data && !strcmp(cmd.data, r.expect), "cmdline_arg(%s) = %s, want %s", r.arg, cmd.data ? cmd.data : "", r.expect);
+        // The UTF-16 version is the same algorithm.
+        wchar_t* w = wide_dup(r.arg);
+        Vec<wchar_t> wc = {};
+        proc_quote_arg(&wc, w);
+        char* back = wc.data ? utf8_dup(wc.data) : nullptr;
+        CHECKF(back && !strcmp(back, r.expect), "proc_quote_arg(%s) = %s", r.arg, back ? back : "");
+        free(back);
+        free(w);
+        vec_free(&wc);
+        vec_free(&cmd);
+    }
+    Vec<char> cmd = {};
+    cmdline_arg(&cmd, "x");
+    cmdline_arg(&cmd, "y z");
+    CHECK(!strcmp(cmd.data, "x \"y z\""));
+    vec_free(&cmd);
+}
+
+TEST(test_os_proc_args_roundtrip, "os/proc: arguments reach the child unchanged") {
+    static const char* args[] = { "--zc-os-args", "plain", "", "a b", "q\"uote", "trail\\", "sp ace\\", "\\\\server\\share",
+                                  "x\\\"y", "\xC3\xA9t\xC3\xA9 \xE2\x82\xAC", "a&b|c<d>e^f%PATH%" };
+    ProcOpts o = {};
+    o.exe = self_exe8();
+    o.args = args;
+    o.arg_count = ARRAY_COUNT(args);
+    ProcResult r;
+    CHECKF(proc_run(&o, &r), "run: %s", r.error);
+    Vec<char> want = {};
+    for (u32 i = 1; i < ARRAY_COUNT(args); ++i) buf_printf(&want, "|%s|\n", args[i]);
+    CHECKF(want.data && r.out.data && !strcmp(r.out.data, want.data), "child saw:\n%s", r.out.data ? r.out.data : "");
+    vec_free(&want);
+    proc_result_free(&r);
+}
+
+// ---- search ---------------------------------------------------------------------------------------------
+
+TEST(test_os_proc_find, "os/proc: program search modes") {
+    char out[PATH_CAP];
+    CHECK(proc_find_exe("cmd", out, sizeof(out)) && path_is_file(out));
+    CHECK(proc_find_exe("cmd.exe", out, sizeof(out)) && strstr(out, "cmd.exe"));
+    CHECK(proc_find_exe("where.exe", nullptr, out, sizeof(out)) && path_is_file(out));
+    CHECK(proc_find_exe(self_exe8(), out, sizeof(out)) && !strcmp(out, self_exe8()));
+    CHECK(!proc_find_exe("zc-definitely-not-a-program", out, sizeof(out)) && !out[0]);
+    CHECK(!proc_find_exe("zc-definitely-not-a-program.exe", nullptr, out, sizeof(out)));
+    // Safe search: relative paths, non-programs and batch files are never found.
+    CHECK(!proc_find_exe(".\\cmd.exe", out, sizeof(out)));
+    CHECK(!proc_find_exe("sub\\x.exe", out, sizeof(out)));
+    CHECK(!proc_find_exe("notepad.txt", out, sizeof(out)));
+
+    // A batch file in bin_dir: found by PROC_SEARCH_PATH, refused by the safe search (also by full path).
+    char dir[PATH_CAP], bat[PATH_CAP];
+    test_temp_path8("bin", dir, sizeof(dir));
+    wchar_t wdir[PATH_CAP];
+    wide_from_utf8(wdir, ARRAY_COUNT(wdir), dir);
+    CreateDirectoryW(wdir, nullptr);
+    snprintf(bat, sizeof(bat), "%s\\zc-tool.cmd", dir);
+    wchar_t wbat[PATH_CAP];
+    wide_from_utf8(wbat, ARRAY_COUNT(wbat), bat);
+    HANDLE h = CreateFileW(wbat, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD put = 0;
+    WriteFile(h, "@echo from-batch\r\n", 18, &put, nullptr);
+    CloseHandle(h);
+    CHECK(proc_find_exe("zc-tool.cmd", dir, out, sizeof(out)) && !_stricmp(out, bat));
+    CHECK(!proc_find_exe_ex("zc-tool.cmd", PROC_SEARCH_SAFE, dir, out, sizeof(out)));
+    CHECK(!proc_find_exe(bat, out, sizeof(out)));
+
+    ProcOpts o = {};
+    o.exe = bat;
+    ProcResult r;
+    CHECK(!proc_run(&o, &r) && !r.started && strstr(r.error, "batch files are not started"));
+    proc_result_free(&r);
+    o.search = PROC_SEARCH_PATH;
+    CHECKF(proc_run(&o, &r) && strstr(r.out.data, "from-batch"), "search path: %s", r.error);
+    proc_result_free(&r);
+
+    // bin_dir is searched first (safe search too): the test exe's folder.
+    char exe_dir[PATH_CAP];
+    str_copy(exe_dir, sizeof(exe_dir), self_exe8());
+    *strrchr(exe_dir, '\\') = 0;
+    const char* base = strrchr(self_exe8(), '\\') + 1;
+    CHECK(proc_find_exe_ex(base, PROC_SEARCH_SAFE, exe_dir, out, sizeof(out)) && !_stricmp(out, self_exe8()));
+}
+
+// ---- proc_spawn (async) -------------------------------------------------------------------------------
+
+static bool run_cmd(const char* script, ProcOpts* o, Vec<char>* out, i32* code, u32 wait_ms = 10000) {
+    char comspec[512];
+    str_expand_env(comspec, sizeof(comspec), "%ComSpec%");
+    Vec<char> cmd = {};
+    cmdline_arg(&cmd, comspec);
+    buf_printf(&cmd, " /d /s /c \"%s\"", script);
+    o->cmdline = cmd.data;
+    Proc p;
+    char err[256];
+    const bool ok = proc_spawn(&p, o, err, sizeof(err));
+    CHECKF(ok, "spawn: %s", err);
+    vec_free(&cmd);
+    if (!ok) return false;
+    const bool exited = proc_wait(&p, wait_ms, code);
+    proc_wait_output(&p, 2000);
+    proc_take(&p, out);
+    proc_close(&p);
+    return exited;
+}
+
+TEST(test_os_proc_basic, "os/proc: spawn, output, exit code, env, path_prepend") {
+    Vec<char> out = {};
+    i32 code = -5;
+    ProcOpts o = {};
+    CHECK(run_cmd("echo hello", &o, &out, &code) && code == 0);
+    CHECK(out.data && !strncmp(out.data, "hello", 5));
+    out.count = 0;
+    o = {};
+    CHECK(run_cmd("echo err 1>&2 & exit 3", &o, &out, &code) && code == 3);
+    CHECK(out.data && strstr(out.data, "err"));     // stderr merged
+    out.count = 0;
+    const char* env[] = { "ZC_TEST_VAR=xyz42" };
+    o = {};
+    o.env = env;
+    o.env_count = 1;
+    o.path_prepend = "C:\\zc-marker-dir";
+    CHECK(run_cmd("echo %ZC_TEST_VAR% & echo %PATH%", &o, &out, &code));
+    CHECK(out.data && strstr(out.data, "xyz42") && strstr(out.data, "C:\\zc-marker-dir;"));
+    out.count = 0;
+    // Legacy search: CreateProcessW(nullptr, cmdline) still works.
+    o = {};
+    o.search = PROC_SEARCH_LEGACY;
+    CHECK(run_cmd("echo legacy", &o, &out, &code) && code == 0 && out.data && strstr(out.data, "legacy"));
+    out.count = 0;
+    // Separate stderr.
+    o = {};
+    o.flags = PROC_STDERR_SEPARATE;
+    {
+        char comspec[512];
+        str_expand_env(comspec, sizeof(comspec), "%ComSpec%");
+        Vec<char> cmd = {};
+        cmdline_arg(&cmd, comspec);
+        buf_printf(&cmd, " /d /s /c \"echo out & echo bad 1>&2\"");
+        o.cmdline = cmd.data;
+        Proc p;
+        char err[256];
+        CHECK(proc_spawn(&p, &o, err, sizeof(err)));
+        proc_wait(&p, 10000, &code);
+        proc_wait_output(&p, 2000);
+        Vec<char> e = {};
+        proc_take(&p, &out);
+        proc_take(&p, &e, true);
+        CHECK(out.data && strstr(out.data, "out") && !strstr(out.data, "bad"));
+        CHECK(e.data && strstr(e.data, "bad"));
+        proc_close(&p);
+        vec_free(&e);
+        vec_free(&cmd);
+    }
+    vec_free(&out);
+    // Bad program: error, no crash (also in legacy mode).
+    Proc p;
+    char err[256];
+    o = {};
+    o.cmdline = "C:\\definitely\\not\\here.exe";
+    CHECK(!proc_spawn(&p, &o, err, sizeof(err)) && err[0]);
+    proc_close(&p);
+    o.search = PROC_SEARCH_LEGACY;
+    CHECK(!proc_spawn(&p, &o, err, sizeof(err)) && strstr(err, "can't start process"));
+    proc_close(&p);
+    Proc zero = {};
+    proc_close(&zero);      // safe on a zeroed Proc
+}
+
+TEST(test_os_proc_capture, "os/proc: head + tail capture") {
+    Vec<char> out = {};
+    i32 code = 0;
+    ProcOpts o = {};
+    o.head_cap = 1024;
+    o.tail_cap = 1024;
+    CHECK(run_cmd("for /L %i in (1,1,5000) do @echo line%i", &o, &out, &code, 30000));
+    CHECK(out.data && strstr(out.data, "line1\r\n") && strstr(out.data, "line5000") && strstr(out.data, "bytes of output omitted"));
+    CHECK(out.count < 3 * 1024);
+    vec_free(&out);
+}
+
+namespace {
+struct Collect {
+    Vec<char> data;
+    long calls;             // written on the reader thread, read after proc_close joined it
+};
+}  // namespace
+
+static void collect(void* user, const char* bytes, u32 len) {
+    Collect* c = (Collect*)user;
+    buf_append(&c->data, bytes, len);
+    ++c->calls;
+}
+
+TEST(test_os_proc_stdin, "os/proc: stdin pipe and output callback") {
+    char comspec[512];
+    str_expand_env(comspec, sizeof(comspec), "%ComSpec%");
+    Vec<char> cmd = {};
+    cmdline_arg(&cmd, comspec);
+    buf_append(&cmd, " /d /c findstr /r .", 19);
+    Collect c = {};
+    ProcOpts o = {};
+    o.cmdline = cmd.data;
+    o.flags = PROC_STDIN_PIPE | PROC_NO_CAPTURE;
+    o.on_out = collect;
+    o.user = &c;
+    Proc p;
+    char err[256];
+    CHECK(proc_spawn(&p, &o, err, sizeof(err)));
+    CHECK(proc_write(&p, "abc\r\nxyz\r\n", 10));
+    proc_close_stdin(&p);
+    CHECK(!proc_write(&p, "x", 1));
+    i32 code = -1;
+    CHECK(proc_wait(&p, 10000, &code) && code == 0);
+    proc_wait_output(&p, 2000);
+    Vec<char> taken = {};
+    proc_take(&p, &taken);          // no capture: nothing
+    CHECK(taken.count == 0);
+    proc_close(&p);
+    CHECK(c.data.data && strstr(c.data.data, "abc") && strstr(c.data.data, "xyz") && c.calls > 0);
+    vec_free(&c.data);
+    vec_free(&cmd);
+}
+
+static void sleeper_cmdline(Vec<char>* cmd, u32 ms) {
+    // cmd -> this exe (grandchild) sleeping `ms` unless the job kills it.
+    char comspec[512], sleep[32];
+    str_expand_env(comspec, sizeof(comspec), "%ComSpec%");
+    snprintf(sleep, sizeof(sleep), "%u", ms);
+    cmdline_arg(cmd, comspec);
+    buf_append(cmd, " /d /c ", 7);
+    Vec<char> inner = {};
+    cmdline_arg(&inner, self_exe8());
+    cmdline_arg(&inner, "--zc-os-sleep");
+    cmdline_arg(&inner, sleep);
+    buf_append(cmd, inner.data, inner.count);
+    vec_free(&inner);
+}
+
+TEST(test_os_proc_kill_tree, "os/proc: tree kill through the job") {
+    Vec<char> cmd = {};
+    sleeper_cmdline(&cmd, 30000);
+    ProcOpts o = {};
+    o.cmdline = cmd.data;
+    Proc p;
+    char err[256];
+    CHECKF(proc_spawn(&p, &o, err, sizeof(err)), "spawn: %s", err);
+    i32 code = 0;
+    CHECK(!proc_wait(&p, 300, &code));
+    CHECK(p.job != nullptr);
+    const f64 t0 = timer_now();
+    proc_kill(&p);
+    CHECK(proc_wait(&p, 5000, &code));
+    // The pipe closes only when the grandchild is gone too.
+    CHECK(proc_wait_output(&p, 5000));
+    CHECK(timer_now() - t0 < 5.0);
+    proc_close(&p);
+    vec_free(&cmd);
+}
+
+TEST(test_os_proc_no_job, "os/proc: PROC_NO_JOB kills only the child") {
+    Vec<char> cmd = {};
+    sleeper_cmdline(&cmd, 1500);
+    ProcOpts o = {};
+    o.cmdline = cmd.data;
+    o.flags = PROC_NO_JOB;
+    Proc p;
+    char err[256];
+    CHECKF(proc_spawn(&p, &o, err, sizeof(err)), "spawn: %s", err);
+    CHECK(p.job == nullptr);
+    i32 code = 0;
+    CHECK(!proc_wait(&p, 200, &code));
+    proc_kill(&p);
+    CHECK(proc_wait(&p, 5000, &code));
+    // The grandchild still holds the pipe until its sleep ends.
+    CHECK(!proc_wait_output(&p, 200));
+    CHECK(proc_wait_output(&p, 10000));
+    proc_close(&p);
+    vec_free(&cmd);
+}
+
+// ---- proc_run -----------------------------------------------------------------------------------------
+
+TEST(test_os_proc_run_basic, "os/proc: proc_run stdout, stderr, exit code, stdin bytes") {
+    const char* args[] = { "--zc-os-err", "fatal: something broke", "7" };
+    ProcOpts o = {};
+    o.exe = self_exe8();
+    o.args = args;
+    o.arg_count = 3;
+    ProcResult r;
+    CHECK(!proc_run(&o, &r));
+    CHECK(r.started && r.exit_code == 7 && !r.error[0]);
+    CHECK(r.out.data && !strcmp(r.out.data, "out\n"));
+    CHECK(r.err.data && !strcmp(r.err.data, "fatal: something broke"));
+    proc_result_free(&r);
+
+    // Merged stderr.
+    o.flags = PROC_STDERR_MERGED;
+    CHECK(!proc_run(&o, &r) && r.exit_code == 7);
+    CHECK(r.out.data && strstr(r.out.data, "out\n") && strstr(r.out.data, "fatal:") && r.err.count == 0 && r.err.data);
+    proc_result_free(&r);
+
+    // 4 MiB through stdin and back (writer thread + readers at the same time).
+    const u32 size = 4u << 20;
+    u8* big = (u8*)malloc(size);
+    for (u32 i = 0; i < size; ++i) big[i] = (u8)(i * 7 + (i >> 9));
+    const char* cat[] = { "--zc-os-cat" };
+    o = {};
+    o.exe = self_exe8();
+    o.args = cat;
+    o.arg_count = 1;
+    o.stdin_data = big;
+    o.stdin_size = size;
+    CHECKF(proc_run(&o, &r), "cat: %s", r.error);
+    CHECK(r.out.count == size && !memcmp(r.out.data, big, size) && r.out.data[size] == 0);
+    proc_result_free(&r);
+    // No stdin data: the child reads EOF at once.
+    o.stdin_data = nullptr;
+    CHECK(proc_run(&o, &r) && r.out.count == 0 && r.out.data && !r.out.data[0]);
+    proc_result_free(&r);
+    free(big);
+}
+
+TEST(test_os_proc_run_missing, "os/proc: proc_run missing program") {
+    const char* args[] = { "x" };
+    ProcOpts o = {};
+    o.exe = "zc-definitely-not-an-exe";
+    o.args = args;
+    o.arg_count = 1;
+    ProcResult r;
+    CHECK(!proc_run(&o, &r));
+    CHECK(!r.started && strstr(r.error, "not found"));
+    CHECK(r.out.data && r.err.data);
+    proc_result_free(&r);
+    o.exe = nullptr;
+    CHECK(!proc_run(&o, &r) && !r.started && r.error[0]);
+    proc_result_free(&r);
+}
+
+TEST(test_os_proc_run_max_stdout, "os/proc: max_stdout stops a large output") {
+    const u32 size = 4u << 20;
+    char n[32];
+    snprintf(n, sizeof(n), "%u", size);
+    const char* args[] = { "--zc-os-big", n };
+    ProcOpts o = {};
+    o.exe = self_exe8();
+    o.args = args;
+    o.arg_count = 2;
+    ProcResult r;
+    CHECK(proc_run(&o, &r) && r.out.count == size && !r.out_limited);
+    proc_result_free(&r);
+    o.max_stdout = 64 * 1024;
+    CHECK(!proc_run(&o, &r));
+    CHECKF(r.out_limited && r.out.count > o.max_stdout && r.out.count < size, "limited %d, %u bytes", r.out_limited, r.out.count);
+    CHECK(r.out.data && r.out.data[r.out.count] == 0);
+    CHECKF(strstr(r.error, "output larger than 65536 bytes") != nullptr, "error text: %s", r.error);
+    proc_result_free(&r);
+    // stdout_keep: bounded memory, keeps reading (exit 0, not limited).
+    o.max_stdout = 0;
+    o.stdout_keep = 4096;
+    CHECK(proc_run(&o, &r) && !r.out_limited && r.out.count <= 4096 && strstr(r.out.data, "\n[...]\n"));
+    proc_result_free(&r);
+    o.flags = PROC_KEEP_HEAD;
+    CHECK(proc_run(&o, &r) && r.out.count == 4096 && !strstr(r.out.data, "[...]") && !strncmp(r.out.data, "abcdef", 6));
+    proc_result_free(&r);
+}
+
+static void count_err(void* user, const char* bytes, u32 len) {
+    (void)bytes;
+    *(u32*)user += len;
+}
+
+TEST(test_os_proc_run_stderr_cb, "os/proc: proc_run on_stderr callback and stderr_keep") {
+    // 300 KB of stderr through cmd: kept to 1 KB head + marker + tail, all of it seen by the callback.
+    char comspec[512];
+    str_expand_env(comspec, sizeof(comspec), "%ComSpec%");
+    const char* args[] = { "/d", "/c", "for /L %i in (1,1,30000) do @echo line%i 1>&2" };
+    u32 seen = 0;
+    ProcOpts o = {};
+    o.exe = comspec;
+    o.args = args;
+    o.arg_count = 3;
+    o.on_stderr = count_err;
+    o.user = &seen;
+    o.stderr_keep = 1024;
+    ProcResult r;
+    CHECKF(proc_run(&o, &r), "run: %s", r.error);
+    CHECK(seen > 200 * 1024);
+    CHECK(r.err.count <= 1024 && strstr(r.err.data, "line1 \r\n") && strstr(r.err.data, "line30000") && strstr(r.err.data, "[...]"));
+    proc_result_free(&r);
+}
+
+TEST(test_os_proc_run_cancel_timeout, "os/proc: proc_run cancel and timeout kill the tree") {
+    Vec<char> cmd = {};
+    sleeper_cmdline(&cmd, 30000);
+    std::atomic<bool> cancel{ false };
+    ProcOpts o = {};
+    o.cmdline = cmd.data;
+    o.timeout_ms = 300;
+    ProcResult r;
+    f64 t0 = timer_now();
+    CHECK(!proc_run(&o, &r));
+    CHECK(r.started && r.timed_out && !r.cancelled && strstr(r.error, "timed out after 300 ms"));
+    CHECK(timer_now() - t0 < 5.0);
+    proc_result_free(&r);
+
+    o.timeout_ms = 0;
+    o.cancel = &cancel;
+    cancel.store(true);
+    t0 = timer_now();
+    CHECK(!proc_run(&o, &r));
+    CHECK(r.started && r.cancelled && !strcmp(r.error, "cancelled"));
+    CHECK(timer_now() - t0 < 5.0);
+    proc_result_free(&r);
+    vec_free(&cmd);
+}
+
+TEST(test_os_proc_env, "os/proc: environment overrides, removal, last wins") {
+    SetEnvironmentVariableW(L"ZC_TEST_INHERITED", L"inherited");
+    const char* args[] = { "--zc-os-env", "ZC_TEST_INHERITED" };
+    ProcOpts o = {};
+    o.exe = self_exe8();
+    o.args = args;
+    o.arg_count = 2;
+    ProcResult r;
+    CHECK(proc_run(&o, &r) && !strcmp(r.out.data, "inherited"));
+    proc_result_free(&r);
+    const char* remove[] = { "zc_test_inherited=" };     // names are case-insensitive
+    o.env = remove;
+    o.env_count = 1;
+    CHECK(proc_run(&o, &r) && !strcmp(r.out.data, "<unset>"));
+    proc_result_free(&r);
+    const char* twice[] = { "ZC_TEST_INHERITED=", "ZC_TEST_INHERITED=second", "NOEQUALS" };
+    o.env = twice;
+    o.env_count = 3;
+    CHECK(proc_run(&o, &r) && !strcmp(r.out.data, "second"));
+    proc_result_free(&r);
+    // path_prepend goes in front of an overriding PATH too.
+    const char* path_args[] = { "--zc-os-env", "PATH" };
+    const char* path_env[] = { "PATH=C:\\zc-over" };
+    o.args = path_args;
+    o.env = path_env;
+    o.env_count = 1;
+    o.path_prepend = "C:\\zc-first";
+    CHECK(proc_run(&o, &r) && !strcmp(r.out.data, "C:\\zc-first;C:\\zc-over"));
+    proc_result_free(&r);
+    SetEnvironmentVariableW(L"ZC_TEST_INHERITED", nullptr);
+}
+
+TEST(test_os_proc_detached, "os/proc: detached spawn") {
+    char marker[PATH_CAP];
+    test_temp_path8("detached-marker", marker, sizeof(marker));
+    const char* args[] = { "--zc-os-touch", marker };
+    ProcOpts o = {};
+    o.exe = self_exe8();
+    o.args = args;
+    o.arg_count = 2;
+    char err[256];
+    CHECKF(proc_spawn(&o, err, sizeof(err)), "detached: %s", err);      // lw-github-gui's name
+    bool seen = false;
+    for (u32 i = 0; i < 250 && !seen; ++i) {
+        seen = path_is_file(marker);
+        if (!seen) Sleep(20);
+    }
+    CHECK(seen);
+    o.exe = "zc-definitely-not-an-exe";
+    CHECK(!proc_spawn_detached(&o, err, sizeof(err)) && strstr(err, "not found"));
+}
+
+TEST(test_os_proc_capped, "os/proc: proc_append_capped keeps head + latest tail") {
+    Vec<char> b = {};
+    bool cut = false;
+    char chunk[100];
+    for (u32 i = 0; i < 100; ++i) {
+        memset(chunk, 'a' + (char)(i % 26), sizeof(chunk));
+        proc_append_capped(&b, &cut, chunk, sizeof(chunk), 1000);
+        CHECK(b.count <= 1000 && b.data[b.count] == 0);
+    }
+    CHECK(cut && b.count == 1000);
+    CHECK(b.data[0] == 'a' && !memcmp(b.data + 500, "\n[...]\n", 7));
+    CHECK(b.data[999] == 'a' + 99 % 26);        // the latest bytes are last
+    vec_free(&b);
+    // Under the cap: unchanged, no marker.
+    cut = false;
+    proc_append_capped(&b, &cut, "hello", 5, 1000);
+    CHECK(!cut && b.count == 5 && !strcmp(b.data, "hello"));
+    vec_free(&b);
+}
