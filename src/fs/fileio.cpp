@@ -273,9 +273,18 @@ bool file_write_atomic_ex(const char* path8, const void* data, u64 len, u32 flag
         if (ReplaceFileW(w, wtmp, nullptr, REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS, nullptr, nullptr))
             return true;
     }
+    // A file just written is often held for a moment by an antivirus scanner or the search indexer without
+    // FILE_SHARE_DELETE, and the rename fails with access denied / a sharing violation: retried with growing pauses
+    // (about 0.5 s in all) unless ATOMIC_NO_RETRY.
     const DWORD move_flags = MOVEFILE_REPLACE_EXISTING | ((flags & ATOMIC_WRITE_THROUGH) ? MOVEFILE_WRITE_THROUGH : 0);
-    if (MoveFileExW(wtmp, w, move_flags)) return true;
-    const DWORD merr = GetLastError();
+    DWORD merr = 0;
+    for (DWORD pause_ms = 1;; pause_ms *= 2) {
+        if (MoveFileExW(wtmp, w, move_flags)) return true;
+        merr = GetLastError();
+        const bool held = merr == ERROR_ACCESS_DENIED || merr == ERROR_SHARING_VIOLATION || merr == ERROR_LOCK_VIOLATION;
+        if (!held || (flags & ATOMIC_NO_RETRY) || pause_ms > 256) break;
+        Sleep(pause_ms);
+    }
     DeleteFileW(wtmp);
     if (!(flags & ATOMIC_OVERWRITE_FALLBACK)) return fail(err, cap, path8, merr);
     // Last resort (e.g. the target is open without FILE_SHARE_DELETE): overwrite in place. The handle is to the name

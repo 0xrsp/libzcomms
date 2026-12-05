@@ -17,9 +17,13 @@ Area `fs` (`zc_fs`, links `zc_text`, `zc_core` + advapi32 shell32 ole32; shlwapi
     invalid UTF-8), `fs_wide` (ADE: always `\\?\`, no normalization), `path_join`, `path_dir_of`.
   - read: `file_read_all`, `file_read_head`.
   - write: `file_write_all(HANDLE, data, u64)`, `AtomicWriteFlags` (`ATOMIC_CREATE_DIRS`, `ATOMIC_FLUSH`,
-    `ATOMIC_WRITE_THROUGH`, `ATOMIC_REPLACE_KEEP_ACL`, `ATOMIC_OVERWRITE_FALLBACK`, `ATOMIC_NO_NORMALIZE`),
-    `ATOMIC_DEFAULT` (= create dirs + flush + write-through), `file_write_atomic_ex(path, data, u64 len, flags, err,
-    cap)`, `file_write_atomic`, `file_append_line`, `file_delete`, `file_mtime_ms`, `file_set_mtime_ms`.
+    `ATOMIC_WRITE_THROUGH`, `ATOMIC_REPLACE_KEEP_ACL`, `ATOMIC_OVERWRITE_FALLBACK`, `ATOMIC_NO_NORMALIZE`,
+    `ATOMIC_NO_RETRY`), `ATOMIC_DEFAULT` (= create dirs + flush + write-through), `file_write_atomic_ex(path, data,
+    u64 len, flags, err, cap)`, `file_write_atomic`, `file_append_line`, `file_delete`, `file_mtime_ms`,
+    `file_set_mtime_ms`.
+  - behaviour change (all apps): a rename that fails with access denied / a sharing or lock violation is retried
+    with growing pauses for about 0.5 s (a just-written file is often held for a moment by a virus scanner or the
+    search indexer; peregrine's project saves failed ~1 in 40 under load). `ATOMIC_NO_RETRY` fails at once as before.
   - folders: `dir_create_all`; ADE fsutil names `fs_error`, `fs_mkdirs`, `fs_write_atomic`.
   - unreadable files: `file_set_aside` (→ `<path>.bad-<yyyymmdd-hhmmss>[-n]`), `FileLoad`, `FileLoadStatus`
     (`OK`, `MISSING`, `NOT_FILE`, `SET_ASIDE`, `STUCK`), `FileCheckFn`, `file_check_text`, `file_load_or_set_aside`.

@@ -226,6 +226,39 @@ TEST(test_atomic_flags, "fs: atomic write keeps attributes with ReplaceFileW, ov
     free(t);
 }
 
+static DWORD WINAPI release_later(void* h) {
+    Sleep(50);
+    CloseHandle((HANDLE)h);
+    return 0;
+}
+
+TEST(test_atomic_held_target, "fs: atomic write waits for a target held for a moment (virus scanner, indexer)") {
+    char dir[PATH_CAP], f[PATH_CAP], err[256];
+    test_temp_path8("atomic_held", dir, sizeof(dir));
+    path_join(f, sizeof(f), dir, "t.txt");
+    wchar_t w[PATH_CAP];
+    CHECK(path_wide_long(f, w, PATH_CAP));
+    CHECK(file_write_atomic_ex(f, "one", 3, ATOMIC_DEFAULT, err, sizeof(err)));
+    // Held without FILE_SHARE_DELETE: ATOMIC_NO_RETRY fails at once.
+    HANDLE hold = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(hold != INVALID_HANDLE_VALUE);
+    const u64 t0 = GetTickCount64();
+    CHECK(!file_write_atomic_ex(f, "two", 3, ATOMIC_DEFAULT | ATOMIC_NO_RETRY, err, sizeof(err)) && err[0]);
+    CHECK(GetTickCount64() - t0 < 100);
+    CHECK(content_is(f, "one"));
+    // Released 50 ms later: the retried rename goes through.
+    HANDLE th = CreateThread(nullptr, 0, release_later, hold, 0, nullptr);
+    CHECK(th != nullptr);
+    if (!th) CloseHandle(hold);
+    CHECKF(file_write_atomic_ex(f, "two", 3, ATOMIC_DEFAULT, err, sizeof(err)), "%s", err);
+    CHECK(content_is(f, "two"));
+    if (th) {
+        WaitForSingleObject(th, INFINITE);
+        CloseHandle(th);
+    }
+    CHECK(count_siblings(f, ".*.tmp", false) == 0);
+}
+
 TEST(test_atomic_planted_temp, "fs: atomic write never follows or clobbers a planted temp file") {
     char dir[PATH_CAP], path[PATH_CAP], tmp[PATH_CAP], target[PATH_CAP];
     test_temp_path8("plant", dir, sizeof(dir));
