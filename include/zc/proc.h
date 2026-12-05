@@ -58,7 +58,10 @@ enum ProcSearch : u8 {
     // first token is resolved the same way and passed as lpApplicationName (the cmdline itself is unchanged).
     PROC_SEARCH_SAFE,
     // SearchPathW in bin_dir, then in PATH (any extension: .cmd / .bat run through cmd.exe). A cmdline's first token
-    // without an extension gets ".exe".
+    // without an extension gets ".exe". A .bat / .cmd started from `exe` + `args` (here or with PROC_SEARCH_LEGACY):
+    // an argument with `"`, `%`, `!` or a line break is refused (cmd.exe would expand or re-split it), one with
+    // `& | < > ^ ( )` is always quoted. A `cmdline` is passed as is: escaping it for cmd.exe is the caller's job.
+    // Relative PATH entries are searched relative to the current directory, as Windows does.
     PROC_SEARCH_PATH,
     // Windows' own rules: cmdline only = CreateProcessW(nullptr, cmdline) (searches this exe's directory, the current
     // directory, System32, Windows, PATH); exe = used as given as lpApplicationName.

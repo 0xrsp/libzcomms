@@ -191,6 +191,82 @@ TEST(test_os_proc_find, "os/proc: program search modes") {
     CHECK(proc_find_exe_ex(base, PROC_SEARCH_SAFE, exe_dir, out, sizeof(out)) && !_stricmp(out, self_exe8()));
 }
 
+// A .bat / .cmd from exe + args: cmd.exe re-parses the line, so operators are quoted and unescapable characters refused.
+TEST(test_os_proc_batch_args, "os/proc: batch-file arguments can't inject cmd.exe commands") {
+    char dir[PATH_CAP], bat[PATH_CAP];
+    test_temp_path8("batbin", dir, sizeof(dir));
+    wchar_t wdir[PATH_CAP], wbat[PATH_CAP];
+    wide_from_utf8(wdir, ARRAY_COUNT(wdir), dir);
+    CreateDirectoryW(wdir, nullptr);
+    snprintf(bat, sizeof(bat), "%s\\zc-echo.cmd", dir);
+    wide_from_utf8(wbat, ARRAY_COUNT(wbat), bat);
+    HANDLE h = CreateFileW(wbat, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+    DWORD put = 0;
+    WriteFile(h, "@echo [%*]\r\n", 12, &put, nullptr);
+    CloseHandle(h);
+
+    ProcOpts o = {};
+    o.exe = bat;
+    o.search = PROC_SEARCH_PATH;
+    ProcResult r;
+    // An operator without spaces used to go unquoted: cmd.exe ran the second command.
+    const char* op[] = { "x&echo.ZCINJECTED" };
+    o.args = op;
+    o.arg_count = 1;
+    CHECKF(proc_run(&o, &r), "run: %s", r.error);
+    CHECKF(r.out.data && strstr(r.out.data, "\"x&echo.ZCINJECTED\"") && !strstr(r.out.data, "\nZCINJECTED"), "out: %s",
+           r.out.data ? r.out.data : "");
+    proc_result_free(&r);
+    // Plain arguments are unchanged.
+    const char* plain[] = { "--version", "a b" };
+    o.args = plain;
+    o.arg_count = 2;
+    CHECKF(proc_run(&o, &r) && strstr(r.out.data, "[--version \"a b\"]"), "out: %s", r.out.data ? r.out.data : "");
+    proc_result_free(&r);
+    // A quote (\" is no escape for cmd.exe), %VAR% / !VAR! expansion and line breaks are refused before anything runs.
+    static const char* const bad[] = { "a\"&echo.ZCINJECTED&\"", "%PATH%", "x!y", "a\r\nb" };
+    for (const char* b : bad) {
+        o.args = &b;
+        o.arg_count = 1;
+        CHECKF(!proc_run(&o, &r) && !r.started && strstr(r.error, "batch file"), "arg %s: %s", b, r.error);
+        proc_result_free(&r);
+    }
+    // A batch path with a space and an operator (quoted, so cmd.exe's quote stripping must not expose the argument's &).
+    char dir2[PATH_CAP], bat2[PATH_CAP];
+    test_temp_path8("bat dir&x", dir2, sizeof(dir2));
+    wchar_t wdir2[PATH_CAP], wbat2[PATH_CAP];
+    wide_from_utf8(wdir2, ARRAY_COUNT(wdir2), dir2);
+    CreateDirectoryW(wdir2, nullptr);
+    snprintf(bat2, sizeof(bat2), "%s\\zc-echo.cmd", dir2);
+    wide_from_utf8(wbat2, ARRAY_COUNT(wbat2), bat2);
+    CHECK(CopyFileW(wbat, wbat2, FALSE));
+    o.exe = bat2;
+    const char* op2[] = { "a b", "x&echo.ZCINJECTED" };
+    o.args = op2;
+    o.arg_count = 2;
+    CHECKF(proc_run(&o, &r) && r.out.data && strstr(r.out.data, "[\"a b\" \"x&echo.ZCINJECTED\"]") &&
+               !strstr(r.out.data, "\nZCINJECTED"),
+           "spaced path: %s / %s", r.error, r.out.data ? r.out.data : "");
+    proc_result_free(&r);
+    o.exe = bat;
+    // Trailing dots / spaces still name a batch file; legacy search applies the same rules to exe + args.
+    o.search = PROC_SEARCH_LEGACY;
+    o.exe = "C:\\zc-not-here\\tool.cmd. ";
+    const char* pct[] = { "%x%" };
+    o.args = pct;
+    o.arg_count = 1;
+    CHECKF(!proc_run(&o, &r) && !r.started && strstr(r.error, "batch file"), "legacy: %s", r.error);
+    proc_result_free(&r);
+    // Programs that aren't batch files get every character.
+    o = {};
+    const char* args[] = { "--zc-os-args", "%PATH%!x\"y" };
+    o.exe = self_exe8();
+    o.args = args;
+    o.arg_count = 2;
+    CHECKF(proc_run(&o, &r) && !strcmp(r.out.data, "|%PATH%!x\"y|\n"), "out: %s", r.out.data ? r.out.data : "");
+    proc_result_free(&r);
+}
+
 // ---- proc_spawn (async) -------------------------------------------------------------------------------
 
 static bool run_cmd(const char* script, ProcOpts* o, Vec<char>* out, i32* code, u32 wait_ms = 10000) {

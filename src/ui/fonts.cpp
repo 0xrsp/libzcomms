@@ -30,8 +30,10 @@ static bool bare_font_name(const wchar_t* f) {
 }
 
 static void map_file(MappedFont* m) {
-    wchar_t path[MAX_PATH];
-    const UINT n = GetWindowsDirectoryW(path, MAX_PATH);
+    // The shared system folder: GetWindowsDirectoryW is a per-user (writable) folder for apps that aren't
+    // terminal-server aware. Room for "\Fonts\" + a 63-unit name after any directory under MAX_PATH.
+    wchar_t path[MAX_PATH + 80];
+    const UINT n = GetSystemWindowsDirectoryW(path, MAX_PATH);
     if (n == 0 || n >= MAX_PATH || wcscat_s(path, L"\\Fonts\\") || wcscat_s(path, m->file)) return;
     HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;

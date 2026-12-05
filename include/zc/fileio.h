@@ -12,12 +12,14 @@
 // input is empty / not valid UTF-8.
 bool path_wide_long(const char* path8, wchar_t* out, u32 cap);
 // multi-acc-ade's fs_wide: always prefixed, never normalized ("C:\x" -> "\?\C:\x", "\srv\share\x" ->
-// "\?\UNC\srv\share\x"); only for paths that are already absolute and normalized. False when it doesn't fit.
+// "\?\UNC\srv\share\x"); only for paths that are already absolute and normalized. False (out = "") when it doesn't
+// fit or the input is empty / not valid UTF-8.
 bool fs_wide(const char* path8, wchar_t* out, u32 cap);
 // Joins `dir` and `name` with one backslash (none added after a trailing '\' or '/'). False (out = "") when it
 // doesn't fit.
 bool path_join(char* out, u32 cap, const char* dir, const char* name);
-// Folder part of a file path ("C:\a\b.ini" -> "C:\a", "C:\b.ini" -> "C:\"); "" when there is none.
+// Folder part of a file path ("C:\a\b.ini" -> "C:\a", "C:\b.ini" -> "C:\"); "" when there is none or the path
+// doesn't fit in `cap` (never the folder of a cut path).
 void path_dir_of(char* out, u32 cap, const char* path8);
 
 // ---- reading ----
@@ -40,7 +42,8 @@ enum AtomicWriteFlags : u32 {
     ATOMIC_REPLACE_KEEP_ACL   = 1u << 3,    // an existing target is replaced with ReplaceFileW: its attributes, ACL,
                                             // owner, streams stay (falls back to the rename when that fails)
     ATOMIC_OVERWRITE_FALLBACK = 1u << 4,    // when the rename fails (target open without FILE_SHARE_DELETE), the
-                                            // target is overwritten in place: not atomic, last resort
+                                            // target is overwritten in place: not atomic, last resort; never through
+                                            // a symlink / junction at the target, nor a hidden / system file
     ATOMIC_NO_NORMALIZE       = 1u << 5,    // convert the paths with fs_wide (always "\\?\", no Win32 normalization:
                                             // "a." or "con" are literal names); the path must be absolute and normalized
 };

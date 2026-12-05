@@ -44,6 +44,13 @@ New `ProcOpts` fields / flags: `cmdline` + `exe` may be combined (exe = lpApplic
 `stderr_keep`, flags `PROC_STDERR_MERGED` (proc_run), `PROC_BREAKAWAY_OK`, `PROC_JOB_OPTIONAL`, `PROC_NO_JOB`,
 `PROC_KEEP_HEAD`. Defaults are the hardened choices: safe program search, job required, no breakaway.
 
+Changes for every app (security fixes, no option):
+
+| before | now | if you need the old result |
+|---|---|---|
+| `exe` + `args` naming a `.bat` / `.cmd` (`PROC_SEARCH_PATH` / `PROC_SEARCH_LEGACY`): arguments quoted for the CRT only, so cmd.exe, which re-parses a batch file's command line, ran `x&calc` as a second command, broke out of quotes at `\"` and expanded `%VAR%` / `!VAR!` | started as `%SystemRoot%\System32\cmd.exe /s /c "<line>"` (`/s` strips exactly the outer quote pair; the implicit `cmd /c` of CreateProcessW strips the first and last quote of a line that starts with one, which moved an operator out of its quotes whenever the batch path was quoted). The batch path is always quoted; an argument with `& \| < > ^ ( )` is always quoted; one with `"`, `%`, `!`, CR or LF (in an argument or the batch path) is refused (`... can't be passed to a batch file ...`, nothing started). Trailing dots / spaces (`x.cmd.`) count as a batch file. `.exe` programs and prebuilt `cmdline`s are unchanged | build `cmdline` yourself (escaped for cmd.exe, e.g. through `cmd.exe /d /c`) |
+| an `env` override that couldn't be converted (out of memory) was skipped: the inherited value (a secret the override removed) reached the child | the spawn fails (`out of memory`) | — |
+
 ### lw-github-gui
 
 Delete `src/core/proc.{h,cpp}`; include `zc/proc.h`. In `git/run.cpp` and `gh/run.cpp` (the `proc_run` call sites)
@@ -209,6 +216,8 @@ static void pg_crash_ram_line(char* out, u32 cap) {
 | display strings (command line, assert / invalid-parameter text, thread names, paths in the banner) dropped when too long | truncated | — |
 | `crash_breadcrumb_always` unchecked format | `PRINTF_FMT` checked (a mismatched argument is now a compile warning) | — |
 | user32 loaded with the default search | `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` (normally already loaded) | — |
+| report files (.txt, .dmp, latest.txt) inherit the folder's permissions (`<exe_dir>\crashes` is often readable by every local user; the minidump holds memory, the report the command line) | protected DACL: this user, SYSTEM, Administrators only (falls back to the folder's permissions when the volume refuses a DACL) | `shared_files = true` |
+| `.dmp` opened with `CREATE_ALWAYS` (overwrote / followed an existing file of that name) | `CREATE_NEW` like the `.txt` (an existing file: no dump) | — |
 
 Hooks run on the writer thread inside the crash and are SEH-guarded. With `/guard:cf`, a call through a null /
 invalid function pointer is a CFG fail-fast (0xC0000409) that no unhandled-exception filter sees (no report) — same

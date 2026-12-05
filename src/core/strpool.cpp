@@ -44,9 +44,13 @@ u32 strpool_add(StrPool* p, const char* s, u32 len) {
     if (len == 0xFFFFFFFFu) len = cut_len(p, strlen(s));
     if (!len) return 0;
     if (!p->size && !start(p)) return 0;
+    // s may be a string of this pool (strpool_intern(p, strpool_get(p, x))): keep its offset across a reallocation.
+    const uintptr_t base = (uintptr_t)p->data, at = (uintptr_t)s;
+    const bool inside = p->data && at >= base && at < base + p->cap;
     if (!reserve(p, (u64)p->size + len + 1)) return 0;
+    if (inside) s = p->data + (at - base);
     const u32 off = p->size;
-    memcpy(p->data + off, s, len);
+    memmove(p->data + off, s, len);
     p->data[off + len] = 0;
     p->size += len + 1;
     return off;

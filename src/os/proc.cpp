@@ -98,7 +98,7 @@ struct Launch {
 static bool launch_prepare(Launch* l, const ProcOpts* o, char* err, u32 cap) {
     *l = {};
     if (!proc_resolve_program(o, l->app, ARRAY_COUNT(l->app), err, cap)) return false;
-    if (!proc_build_cmdline(o, l->app, &l->cmd, err, cap)) return false;
+    if (!proc_build_cmdline(o, l->app, ARRAY_COUNT(l->app), &l->cmd, err, cap)) return false;
     if (o->cwd && o->cwd[0] && !(l->cwd = wide_dup(o->cwd))) {
         snprintf(err, cap, "bad working directory");
         return false;

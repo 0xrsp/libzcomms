@@ -355,21 +355,16 @@ void mcp_server_handle(const McpServerCore* core, McpServerSession* s, const cha
     if (!s) s = &scratch;
     while (len && (msg[len - 1] == '\r' || msg[len - 1] == ' ' || msg[len - 1] == '\t' || msg[len - 1] == '\n')) --len;
     if (!len) return;
+    const u32 start = out->count;
     JsonDoc d = {};
     if (len > JRPC_MAX_MESSAGE || !json_parse(&d, msg, len)) {
         char m[200];
         snprintf(m, sizeof(m), "Parse error: %s", len > JRPC_MAX_MESSAGE ? "message too large" : d.err);
         error_reply(out, &d, JSON_NONE, JRPC_PARSE_ERROR, m);
-        buf_append(out, "\n", 1);
-        json_free(&d);
-        return;
-    }
-    if (json_kind(&d, 0) == JSON_ARRAY) {       // batch (2025-03-26)
+    } else if (json_kind(&d, 0) == JSON_ARRAY) {       // batch (2025-03-26)
         if (d.nodes.data[0].count > JRPC_MAX_BATCH || !d.nodes.data[0].count) {
             error_reply(out, &d, JSON_NONE, JRPC_INVALID_REQUEST, d.nodes.data[0].count ? "Invalid Request: batch too large" : "Invalid Request: empty batch");
-            buf_append(out, "\n", 1);
         } else {
-            const u32 start = out->count;
             buf_append(out, "[", 1);
             bool any = false;
             for (u32 c = d.nodes.data[0].first; c != JSON_NONE; c = d.nodes.data[c].next) {
@@ -378,13 +373,20 @@ void mcp_server_handle(const McpServerCore* core, McpServerSession* s, const cha
                 if (handle_one(core, s, &d, c, out)) any = true;
                 else out->count = mark;
             }
-            if (any) buf_append(out, "]\n", 2);
+            if (any) buf_append(out, "]", 1);
             else out->count = start;
         }
-    } else if (handle_one(core, s, &d, 0, out)) {
+    } else if (!handle_one(core, s, &d, 0, out)) {
+        out->count = start;
+    }
+    if (out->count > start) {
+        // One reply = one line. Raw newlines can only be insignificant whitespace in valid JSON (a tool's
+        // pretty-printed structuredContent): blank them so the reply can't split into extra lines on the wire.
+        for (u32 i = start; i < out->count; ++i)
+            if (out->data[i] == '\n' || out->data[i] == '\r') out->data[i] = ' ';
         buf_append(out, "\n", 1);
     }
-    if (out->data) out->data[out->count] = 0;
+    if (out->data && out->count < out->cap) out->data[out->count] = 0;
     json_free(&d);
 }
 

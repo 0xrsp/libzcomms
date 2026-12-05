@@ -15,6 +15,7 @@ struct JsonNode {
     u32 first;          // array / object: first child, JSON_NONE when empty
     u32 count;          // array / object: number of children
     u32 str, len;       // string: unescaped text in strs; number: its source text in strs
+    u32 klen;           // member of an object: byte length of its key (a key may contain \u0000)
     f64 num;
 };
 
@@ -28,12 +29,15 @@ struct JsonDoc {
 bool json_parse(JsonDoc* d, const char* text, u32 len);
 void json_free(JsonDoc* d);
 
-u32 json_get(const JsonDoc* d, u32 obj, const char* key);   // member of an object, or JSON_NONE
+// Member of an object, or JSON_NONE. The whole key must match: "a\u0000b" is not found as "a".
+u32 json_get(const JsonDoc* d, u32 obj, const char* key);
 inline const JsonNode* json_node(const JsonDoc* d, u32 n) { return n < d->nodes.count ? &d->nodes.data[n] : nullptr; }
 inline u8 json_kind(const JsonDoc* d, u32 n) { return n < d->nodes.count ? d->nodes.data[n].kind : (u8)JSON_NULL; }
 const char* json_str(const JsonDoc* d, u32 n);              // string value (or a number's text); "" otherwise
-inline const char* json_key(const JsonDoc* d, u32 n) { return d->nodes.data[n].key == JSON_NONE ? "" : d->strs.data + d->nodes.data[n].key; }
-bool json_u64(const JsonDoc* d, u32 n, u64* out);           // non-negative integer number (or a numeric string)
+inline const char* json_key(const JsonDoc* d, u32 n) { return n >= d->nodes.count || d->nodes.data[n].key == JSON_NONE ? "" : d->strs.data + d->nodes.data[n].key; }
+// Non-negative integer number (or a numeric string: decimal digits, or "0x" + hex digits). False on anything else,
+// including signs, blanks and values above 2^64 - 1.
+bool json_u64(const JsonDoc* d, u32 n, u64* out);
 bool json_bool(const JsonDoc* d, u32 n, bool* out);
 
 // ---- writer ----

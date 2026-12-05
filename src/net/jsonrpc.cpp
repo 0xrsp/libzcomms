@@ -363,7 +363,7 @@ static bool our_id(const JsonDoc* d, u32 node, u64* out) {
     const u8 k = json_kind(d, node);
     if (node == JSON_NONE || (k != JSON_NUMBER && k != JSON_STRING)) return false;
     const char* s = json_str(d, node);
-    if (!*s || strlen(s) > 20) return false;
+    if (!*s || strlen(s) > 19) return false;    // 19 digits can't wrap u64 (a wrapped id could match another)
     u64 v = 0;
     for (const char* p = s; *p; ++p) {
         if (*p < '0' || *p > '9') return false;
@@ -387,7 +387,9 @@ static void on_response(JrpcConn* c, JsonDoc* d, u32 id_node) {
     if (err != JSON_NONE && json_kind(d, err) != JSON_NULL) {
         r.status = JRPC_ERROR;
         const JsonNode* code = json_node(d, json_get(d, err, "code"));
-        r.code = code && code->kind == JSON_NUMBER ? (i64)code->num : 0;
+        // 1e999 / -1e300: out of i64 range, where the conversion would be undefined.
+        const f64 cv = code && code->kind == JSON_NUMBER ? code->num : 0.0;
+        r.code = cv >= -9.2e18 && cv <= 9.2e18 ? (i64)cv : 0;
         const u32 msg = json_get(d, err, "message");
         strncpy_s(r.message, json_kind(d, msg) == JSON_STRING ? json_str(d, msg) : "error", _TRUNCATE);
         r.error_data = json_get(d, err, "data");

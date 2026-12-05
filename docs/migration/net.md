@@ -36,10 +36,11 @@ peregrine's `test_api.cpp` `test_mcp_pipe` without the binary-analysis fixture).
   blank lines delivered), `LineSplitFlags` (`LINES_SKIP_BLANK`, `LINES_TRUNCATE_LONG`), `lines_feed`, `lines_finish`,
   `lines_free`; `JrpcLines` (= `LineSplitter`), `JrpcLineFn`, `jrpc_lines_feed(l, bytes, len, fn, user, max = 0)`,
   `jrpc_lines_free`; `read_lines(handle, fn, user, flags = 0, max = 0)`, `write_all(handle, data, len)`.
-- **pipe.h**: `pipe_security_descriptor(allow_admins)`, `pipe_owned_by_us(pipe, user_only = false)`;
+- **pipe.h**: `pipe_security_descriptor(allow_admins, integrity_label = true)`, `pipe_owned_by_us(pipe, user_only = false)`;
   server `PipeServerConfig {name, prefix, flags, max_clients, buf_size, line_flags, max_line, user, on_connect,
   on_disconnect, on_line, dispatch_user, dispatch, on_thread_start}`, `PipeServerFlags` (`PIPE_SERVER_PID_NAME`,
-  `PIPE_SERVER_ALLOW_ADMINS`, `PIPE_SERVER_RUN_LAST_LINE`), `pipe_server_start/stop/stopping/clients/name`;
+  `PIPE_SERVER_ALLOW_ADMINS`, `PIPE_SERVER_RUN_LAST_LINE`, `PIPE_SERVER_NO_INTEGRITY_LABEL`),
+  `pipe_server_start/stop/stopping/clients/name`;
   client `pipe_connect(name, flags, err, cap, win32_error)` (`PIPE_CONNECT_SYNC`, `PIPE_CONNECT_OWNER_USER_ONLY`;
   owner mismatch = `ERROR_INVALID_OWNER`), `pipe_find(prefix, out, cap, user_only)`, `pipe_io(..., timeout_ms)`,
   `pipe_write_all`; relay `PipeBridgeOptions {flush_method, flush_prefix, flush_ms}`, `pipe_bridge_relay`,
@@ -53,7 +54,9 @@ peregrine's `test_api.cpp` `test_mcp_pipe` without the binary-analysis fixture).
   initializers (`{ "ade", "0.1.0", "...", s_tools, 1, nullptr }`, five-field tool rows) still compile.
 - **mcp_result.h**: ADE's `McpToolResult` + `mcp_result_*`; new fields `structured` (raw JSON object →
   `structuredContent`) and `text_max` (0 = `MCP_RESULT_TEXT_MAX`, `MCP_RESULT_TEXT_UNLIMITED`).
-- **http.h / sse.h / url.h / jsonrpc.h / log_ring.h**: ADE's API unchanged; new `http_set_user_agent(ua)`.
+- **http.h / sse.h / url.h / jsonrpc.h / log_ring.h**: ADE's API unchanged, including its security-review additions
+  (`http_header_is_credential`, `http_redact_secrets`, `url_plain_http_remote`, `SseParser.skip_line`, credential
+  headers dropped on cross-site redirects); new `http_set_user_agent(ua)`.
 
 ## multi-acc-ade
 
@@ -82,6 +85,29 @@ Behaviour differences (no option; deliberate fixes):
   notifications.
 - ADE's `mcp_bridge_main` checked the pipe name prefix and a 256-char limit; `pipe_connect` checks the prefix and
   converts into a 300-char buffer (longer names fail). Keep the 256 check in the adapter if wanted.
+- `url_plain_http_remote` looks for userinfo in the whole authority: `http://localhost:pw@evil.com` and
+  `http://[::1]@evil.com` are remote (ADE's copy stopped at the first ':' / ']' and called them loopback); a '\'
+  ends the authority like '/'.
+- `http_start` fails with `ERROR_WINHTTP_INVALID_URL` for a URL containing a control character (CR / LF could split
+  the request line) and for a method that isn't an HTTP token (empty, spaces, separators).
+
+## Every app (library-wide hardening, no option)
+
+- The pipe server creates its next instance before handing the connected one to its client thread, so the pipe never
+  has zero instances while the server runs. Both apps' listeners closed / handed off the instance first: in the
+  moment between a client leaving and the next instance, another user (or a low-integrity process) could create a
+  pipe under the name with its own DACL, and the server's next `CreateNamedPipe` would join it.
+- `pipe_owned_by_us` (so `pipe_connect` / `pipe_find` / `pipe_bridge`) also refuses a pipe whose integrity label is
+  below the caller's level capped at medium (no label = medium): a low-integrity process of the same user can create
+  a pipe under a server's name, owned by the user SID, and used to receive the bridge's requests. An elevated client
+  still accepts a medium server.
+- `mcp_server_handle` blanks raw CR / LF inside a reply before its final newline (they can only be insignificant
+  whitespace in valid JSON, e.g. a pretty-printed `McpToolResult.structured`), so a reply is always one line; with
+  nothing to answer it no longer writes a NUL past `out->count` when the caller's buffer is full.
+- `jrpc_write_value` (and so batch elements, `jrpc_write_json`, `mcp_result_from_json`'s structuredContent) writes
+  object keys by length: a key with `\u0000` is kept whole instead of being cut at the NUL.
+- `lines_feed` with `LINES_TRUNCATE_LONG` and a `max` lowered below the bytes already buffered (mid-line) no longer
+  under-flows the cut length; SSE marks an event dropped when a line can't be buffered (out of memory).
 
 ## peregrine-decomp
 
@@ -96,6 +122,7 @@ Settings that keep today's behaviour:
 |---|---|
 | `read_lines(h, fn, user)` (overlong lines cut to 16 MiB and delivered; blank lines delivered; last line delivered) | `read_lines(h, fn, user, LINES_TRUNCATE_LONG)` |
 | pipe `\\.\pipe\peregrine-mcp-<pid>` | `cfg.prefix = "peregrine-mcp-"; cfg.flags = PIPE_SERVER_PID_NAME` |
+| pipe without a mandatory label (medium: an elevated GUI took requests from non-elevated processes of the user; low-integrity ones could open it for reading) | `cfg.flags \|= PIPE_SERVER_NO_INTEGRITY_LABEL` (default: labelled at the server's own level, no read / write up, as ADE's pipe host does) |
 | client thread framing = `read_lines` (truncate, run the unterminated last line) | `cfg.line_flags = LINES_TRUNCATE_LONG; cfg.flags \|= PIPE_SERVER_RUN_LAST_LINE` |
 | `with_ctx` UI-thread hand-off, `mcp_host_stopping()` | `cfg.dispatch` adapter (below); `mcp_pipe_host_stopping(h)` / `pipe_server_stopping(server)` |
 | `crash_thread_init(L"mcp-listener" / L"mcp-client")` | `cfg.on_thread_start = [](void*, bool listener) { crash_thread_init(listener ? L"mcp-listener" : L"mcp-client"); }` |

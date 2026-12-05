@@ -16,6 +16,7 @@
 #include "imgui_internal.h"
 #include <windows.h>
 #include <objbase.h>
+#include <shlobj.h>
 #include <wincodec.h>
 #include <math.h>
 #include <string.h>
@@ -39,6 +40,13 @@ TEST(test_colors_basic, "ui: colors rgb / mix / alpha") {
     constexpr ImVec4 k = rgb(0x0000FF);     // usable in constant expressions (static palette tables)
     static_assert(k.z == 1.0f, "constexpr rgb");
     CHECK(to_colorref(out) == RGB(0x33, 0x66, 0x99));
+    // Colours from settings files: out of range saturates, NaN is 0 (no wrap-around, no UB conversion).
+    const f32 wild[3] = { 1.2f, -3.0f, NAN };
+    CHECK(to_colorref(wild) == RGB(0xFF, 0, 0));
+    const f32 huge[3] = { 1e30f, -1e30f, INFINITY };
+    CHECK(to_colorref(huge) == RGB(0xFF, 0, 0xFF));
+    const f32 ends[3] = { 0.0f, 1.0f, 0.5f };
+    CHECK(to_colorref(ends) == RGB(0, 0xFF, 0x80));
 }
 
 TEST(test_colors_contrast, "ui: colors luminance / contrast") {
@@ -155,6 +163,33 @@ TEST(test_placement_compute, "ui: placement initial rect") {
     // Defaults (null options) and an absurd scale.
     CHECK(!placement_compute(nullptr, false, nullptr, NAN, &work, &r, &max));
     CHECK(r.right - r.left == 1280 && r.bottom - r.top == 800);
+}
+
+TEST(test_placement_corrupt, "ui: placement from corrupt settings") {
+    const WinRect work = { 0, 0, 1920, 1040 };
+    WinRect r;
+    bool max = false;
+    PlacementOptions o;
+    // Coordinates where x + w / y + h would overflow i32: never used, even if "on a monitor".
+    WinPlacement s = { true, 0x7FFFFFF0, 10, 1000, 700, false };
+    CHECK(!placement_compute(&s, true, &o, 1.0f, &work, &r, &max));
+    CHECK(r.right - r.left == 1280 && r.right > r.left);
+    s = { true, 10, 0x7FFFFFF0, 1000, 700, false };
+    CHECK(!placement_compute(&s, true, &o, 1.0f, &work, &r, &max));
+    s = { true, (i32)0x80000001, -(1 << 25), 1000, 700, false };
+    CHECK(!placement_compute(&s, true, &o, 1.0f, &work, &r, &max));
+    CHECK(!initial_rect(&s, &o, 1.0f, &r, &max));
+    s = { true, -(1 << 20), 1 << 20, 1000, 700, false };     // far but representable: up to the monitor check
+    CHECK(placement_compute(&s, true, &o, 1.0f, &work, &r, &max));
+    CHECK(r.left == -(1 << 20) && r.bottom == (1 << 20) + 700);
+    // A huge default size × scale is clamped to the work area (no overflowing float → int conversion).
+    o.default_w = 0x7FFFFFFF;
+    o.default_h = 0x7FFFFFFF;
+    CHECK(!placement_compute(nullptr, false, &o, 16.0f, &work, &r, &max));
+    CHECK(r.right - r.left == 1920 * 9 / 10 && r.bottom - r.top == 1040 * 9 / 10);
+    o.default_w = -5;
+    CHECK(!placement_compute(nullptr, false, &o, 1.0f, &work, &r, &max));
+    CHECK(r.right - r.left == 0);
 }
 
 // ---- fonts / wake --------------------------------------------------------------------------------------
@@ -287,6 +322,74 @@ TEST(test_win_style_input, "ui: win_style message helpers") {
     CHECK(mmi.ptMinTrackSize.x == 540 && mmi.ptMinTrackSize.y == 0);
 }
 
+// ---- WM_DROPFILES blocks -------------------------------------------------------------------------------
+
+namespace {
+struct DropSeen {
+    u32 calls, count;
+    char first[64], second[64];
+};
+}  // namespace
+
+static void on_drop_seen(void* user, const char* const* paths, u32 count) {
+    DropSeen* d = (DropSeen*)user;
+    ++d->calls;
+    d->count = count;
+    if (count > 0) strncpy_s(d->first, paths[0], _TRUNCATE);
+    if (count > 1) strncpy_s(d->second, paths[1], _TRUNCATE);
+}
+
+// A DROPFILES block of `size` bytes: header with pFiles / fWide, then `list` (bytes) at pFiles.
+static HGLOBAL make_drop(u32 size, u32 files_at, bool wide, const void* list, u32 list_bytes) {
+    HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size);
+    if (!h) return nullptr;
+    u8* p = (u8*)GlobalLock(h);
+    DROPFILES df = {};
+    df.pFiles = files_at;
+    df.fWide = wide;
+    memcpy(p, &df, size < sizeof(df) ? size : sizeof(df));
+    if (list && files_at < size) memcpy(p + files_at, list, list_bytes < size - files_at ? list_bytes : size - files_at);
+    GlobalUnlock(h);
+    return h;
+}
+
+TEST(test_drop_files_block, "ui: WM_DROPFILES block validation") {
+    static const wchar_t LIST[] = L"C:\\a.txt\0D:\\b\u00e9.txt\0";     // + the array's NUL: the empty name
+    DropSeen seen = {};
+    // Well-formed (as the shell builds it): delivered and freed.
+    HGLOBAL h = make_drop((u32)(sizeof(DROPFILES) + sizeof(LIST)), sizeof(DROPFILES), true, LIST, sizeof(LIST));
+    CHECK(h != nullptr);
+    CHECK(win_drop_files((uintptr_t)h, on_drop_seen, &seen) == 2);
+    CHECK(seen.calls == 1 && seen.count == 2 && !strcmp(seen.first, "C:\\a.txt") && !strcmp(seen.second, "D:\\b\xc3\xa9.txt"));
+    // ANSI list.
+    static const char ALIST[] = "C:\\x\0";
+    seen = {};
+    h = make_drop((u32)(sizeof(DROPFILES) + sizeof(ALIST)), sizeof(DROPFILES), false, ALIST, sizeof(ALIST));
+    CHECK(win_drop_files((uintptr_t)h, on_drop_seen, &seen) == 1 && !strcmp(seen.first, "C:\\x"));
+
+    // Malformed blocks (forged posts): nothing read, nothing delivered, the handle is not freed.
+    struct Bad {
+        u32 size, files_at;
+        bool wide;
+        u32 list_bytes;
+    };
+    const u32 base = (u32)sizeof(DROPFILES);
+    const Bad bad[] = {
+        { base + 64, 0x7FFFFFF0, true, sizeof(LIST) },      // list offset outside the block
+        { base + 64, 4, true, 0 },                          // list overlapping the header
+        { base - 4, base, true, 0 },                        // no whole header
+        { base + 8, base, true, 8 },                        // list cut: "C:\a" with no NUL inside the block
+    };
+    for (const Bad& b : bad) {
+        seen = {};
+        h = make_drop(b.size, b.files_at, b.wide, LIST, b.list_bytes);
+        CHECK(h != nullptr);
+        CHECKF(win_drop_files((uintptr_t)h, on_drop_seen, &seen) == 0 && seen.calls == 0, "size %u at %u", b.size, b.files_at);
+        CHECK(GlobalSize(h) >= b.size);                     // still allocated
+        GlobalFree(h);
+    }
+}
+
 // ---- hidden window: D3D11 + capture --------------------------------------------------------------------
 
 static LRESULT WINAPI test_wnd_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) { return DefWindowProcW(h, m, wp, lp); }
@@ -340,6 +443,21 @@ TEST(test_hidden_window_gfx, "ui: hidden window D3D11 device + PNG capture") {
         CHECKF(w == 64 && h == 48, "%ux%u", w, h);
         CHECKF(px[3] == 0xFF, "alpha %02x", px[3]);
         CHECK(!capture_window_png(hwnd, L""));
+
+        // WM_DPICHANGED with an lp that isn't readable memory (a forged post): never dereferenced.
+        RECT before = {}, after = {};
+        GetWindowRect(hwnd, &before);
+        CHECK(feq(win_dpi_changed(hwnd, MAKEWPARAM(96, 96), (intptr_t)0x10, 1.0f), 1.0f));
+        CHECK(feq(win_dpi_changed(hwnd, MAKEWPARAM(96, 96), (intptr_t)0x10, 1.0f, DPI_TRUST_PARAMS), 1.0f));
+        GetWindowRect(hwnd, &after);
+        CHECK(EqualRect(&before, &after));
+        // DPI_TRUST_PARAMS still applies a readable rect as given.
+        RECT moved = { -10000, -10000, -10000 + 70, -10000 + 50 };
+        win_dpi_changed(hwnd, MAKEWPARAM(96, 96), (intptr_t)&moved, 1.0f, DPI_TRUST_PARAMS);
+        GetWindowRect(hwnd, &after);
+        CHECK(EqualRect(&moved, &after));
+        SetWindowPos(hwnd, nullptr, before.left, before.top, before.right - before.left, before.bottom - before.top,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
 
         Gfx g = {};
         if (create_device(&g, hwnd, 0)) {

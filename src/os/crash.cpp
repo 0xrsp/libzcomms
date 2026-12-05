@@ -122,6 +122,10 @@ struct CrashState {
     u32 module_count;
     CrashWriter writer;
     char last_crt_msg[512];
+    bool private_files;                 // report files are created with file_sa (owner-only DACL)
+    SECURITY_ATTRIBUTES file_sa;
+    SECURITY_DESCRIPTOR file_sd;
+    alignas(8) u8 file_acl[512];
 };
 
 }  // namespace
@@ -761,6 +765,45 @@ static void resolve_crash_dir(const wchar_t* override_dir, wchar_t* out, u32 cap
     }
 }
 
+// Reports hold memory contents (minidump), the command line, breadcrumbs and paths: only this user, SYSTEM and
+// Administrators may open them. The DACL is protected, so nothing is inherited from a shared folder such as
+// <exe_dir>\crashes. Built at init (not while crashing).
+static bool build_private_file_sd() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    alignas(8) u8 user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD n = 0;
+    const bool have_user = GetTokenInformation(token, TokenUser, user, sizeof(user), &n) != 0;
+    CloseHandle(token);
+    u8 system[SECURITY_MAX_SID_SIZE], admins[SECURITY_MAX_SID_SIZE];
+    DWORD sn = sizeof(system), an = sizeof(admins);
+    if (!have_user || !CreateWellKnownSid(WinLocalSystemSid, nullptr, system, &sn) ||
+        !CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admins, &an))
+        return false;
+    ACL* acl = (ACL*)s_crash.file_acl;
+    SECURITY_DESCRIPTOR* sd = &s_crash.file_sd;
+    if (!InitializeAcl(acl, sizeof(s_crash.file_acl), ACL_REVISION) ||
+        !AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, ((TOKEN_USER*)user)->User.Sid) ||
+        !AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, system) ||
+        !AddAccessAllowedAce(acl, ACL_REVISION, FILE_ALL_ACCESS, admins) ||
+        !InitializeSecurityDescriptor(sd, SECURITY_DESCRIPTOR_REVISION) || !SetSecurityDescriptorDacl(sd, TRUE, acl, FALSE) ||
+        !SetSecurityDescriptorControl(sd, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
+        return false;
+    s_crash.file_sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+    s_crash.file_sa.lpSecurityDescriptor = sd;
+    s_crash.file_sa.bInheritHandle = FALSE;
+    return true;
+}
+
+// A new report file (never an existing one), with the private DACL; again without it when the volume refuses one.
+static HANDLE create_report_file(const wchar_t* path, DWORD share) {
+    SECURITY_ATTRIBUTES* sa = s_crash.private_files ? &s_crash.file_sa : nullptr;
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, share, sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE && sa && GetLastError() != ERROR_FILE_EXISTS)
+        h = CreateFileW(path, GENERIC_WRITE, share, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    return h;
+}
+
 static HANDLE create_unique_report_files(wchar_t* txt_path, u32 txt_cap, wchar_t* dmp_path, u32 dmp_cap) {
     SYSTEMTIME st = {};
     GetLocalTime(&st);
@@ -780,7 +823,7 @@ static HANDLE create_unique_report_files(wchar_t* txt_path, u32 txt_cap, wchar_t
             _snwprintf_s(dmp_path, dmp_cap, _TRUNCATE, L"%s\\crash-%04u%02u%02u-%02u%02u%02u-%s-pid%lu-%u.dmp", s_crash.dir,
                          st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, appw, (unsigned long)pid, seq);
         }
-        HANDLE h = CreateFileW(txt_path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE h = create_report_file(txt_path, FILE_SHARE_READ);
         if (h != INVALID_HANDLE_VALUE) return h;
     }
     return INVALID_HANDLE_VALUE;
@@ -1005,7 +1048,7 @@ static void write_crash_report() {
     // 10. Optional minidump (.dmp) alongside the text log.
     bool dmp_ok = false;
     if (s_crash.write_minidump && s_crash.sym.minidump && r.ep) {
-        HANDLE dh = CreateFileW(s_crash.last_dmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        HANDLE dh = create_report_file(s_crash.last_dmp, 0);
         if (dh != INVALID_HANDLE_VALUE) {
             MINIDUMP_EXCEPTION_INFORMATION mei = {};
             mei.ThreadId = r.tid;
@@ -1036,8 +1079,9 @@ static void write_crash_report() {
 
     // Keep <dir>\latest.txt pointing to the most recent crash report for quick access.
     wchar_t latest[1200];
-    if (_snwprintf_s(latest, ARRAY_COUNT(latest), _TRUNCATE, L"%s\\latest.txt", s_crash.dir) > 0)
-        CopyFileW(s_crash.last_txt, latest, FALSE);
+    if (_snwprintf_s(latest, ARRAY_COUNT(latest), _TRUNCATE, L"%s\\latest.txt", s_crash.dir) > 0 &&
+        CopyFileW(s_crash.last_txt, latest, FALSE) && s_crash.private_files)
+        SetFileSecurityW(latest, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, &s_crash.file_sd);
 
     // Emit concise banner to stderr + OutputDebugString.
     char txt8[1200] = {};
@@ -1219,6 +1263,7 @@ void crash_init(const CrashConfig* cfg) {
     if (cfg && cfg->no_dialog_env_var) wcsncpy_s(s_crash.no_dialog_env_var, cfg->no_dialog_env_var, _TRUNCATE);
     s_crash.disasm = cfg ? cfg->disasm : nullptr;
     s_crash.header_extra = cfg ? cfg->header_extra : nullptr;
+    s_crash.private_files = !(cfg && cfg->shared_files) && build_private_file_sd();
 
     HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
     if (k32) {

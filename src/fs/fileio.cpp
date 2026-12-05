@@ -47,7 +47,10 @@ bool path_wide_long(const char* path8, wchar_t* out, u32 cap) {
 }
 
 bool fs_wide(const char* path8, wchar_t* out, u32 cap) {
+    if (cap) out[0] = 0;
     if (!path8 || !*path8 || cap < 16) return false;
+    // Invalid UTF-8 would become U+FFFD: a different name. Refuse it instead of acting on that one.
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path8, -1, nullptr, 0)) return false;
     u32 n;
     if (path8[0] == '\\' && path8[1] == '\\') {
         wcscpy_s(out, cap, L"\\\\?\\UNC\\");
@@ -56,7 +59,9 @@ bool fs_wide(const char* path8, wchar_t* out, u32 cap) {
         wcscpy_s(out, cap, L"\\\\?\\");
         n = wide_from_utf8(out + 4, cap - 4, path8);
     }
-    return n > 0 && n + 9 < cap;
+    if (n > 0 && n + 9 < cap) return true;
+    out[0] = 0;
+    return false;
 }
 
 bool path_join(char* out, u32 cap, const char* dir, const char* name) {
@@ -76,6 +81,12 @@ bool path_join(char* out, u32 cap, const char* dir, const char* name) {
 }
 
 void path_dir_of(char* out, u32 cap, const char* path8) {
+    if (!cap) return;
+    // A cut path would name an ancestor folder (or another one): no folder at all instead.
+    if (!path8 || strlen(path8) >= cap) {
+        out[0] = 0;
+        return;
+    }
     str_copy(out, cap, path8);
     char* slash = nullptr;
     for (char* p = out; *p; ++p)
@@ -205,17 +216,23 @@ static HANDLE create_temp(const char* path8, wchar_t* wtmp, u32 cap, u32 flags) 
     char* tmp8 = (char*)malloc(n + 32);
     if (!tmp8) return INVALID_HANDLE_VALUE;
     HANDLE f = INVALID_HANDLE_VALUE;
+    DWORD e = ERROR_FILE_EXISTS;
     for (u32 attempt = 0; attempt < 16; ++attempt) {
         u64 r = rand_u64();
         if (!r) r = GetTickCount64() ^ ((u64)GetCurrentProcessId() << 32) ^ ((u64)InterlockedIncrement(&s_counter) * 0x9E3779B97F4A7C15ull);
         snprintf(tmp8, n + 32, "%s.%016llx.tmp", path8, (unsigned long long)r);
-        if (!to_wide(tmp8, wtmp, cap, flags)) break;
+        if (!to_wide(tmp8, wtmp, cap, flags)) {
+            e = ERROR_FILENAME_EXCED_RANGE;
+            break;
+        }
         f = CreateFileW(wtmp, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
                         nullptr);
         if (f != INVALID_HANDLE_VALUE) break;
-        if (GetLastError() != ERROR_FILE_EXISTS && GetLastError() != ERROR_ALREADY_EXISTS) break;
+        e = GetLastError();
+        if (e != ERROR_FILE_EXISTS && e != ERROR_ALREADY_EXISTS) break;
     }
     free(tmp8);
+    if (f == INVALID_HANDLE_VALUE) SetLastError(e);     // the caller reports it
     return f;
 }
 
@@ -255,10 +272,20 @@ bool file_write_atomic_ex(const char* path8, const void* data, u64 len, u32 flag
     const DWORD merr = GetLastError();
     DeleteFileW(wtmp);
     if (!(flags & ATOMIC_OVERWRITE_FALLBACK)) return fail(err, cap, path8, merr);
-    // Last resort (e.g. the target is open without FILE_SHARE_DELETE): overwrite in place.
-    h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    // Last resort (e.g. the target is open without FILE_SHARE_DELETE): overwrite in place. The handle is to the name
+    // itself (FILE_FLAG_OPEN_REPARSE_POINT): a symlink / junction there (e.g. a directory-type link to a file, which
+    // the rename can't replace) is refused, never written through. Hidden / system files are refused as
+    // CREATE_ALWAYS + FILE_ATTRIBUTE_NORMAL did.
+    h = CreateFileW(w, GENERIC_WRITE, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     if (h == INVALID_HANDLE_VALUE) return fail(err, cap, path8, merr);
-    ok = file_write_all(h, data, len) && (!(flags & ATOMIC_FLUSH) || FlushFileBuffers(h));
+    FILE_ATTRIBUTE_TAG_INFO tag = {};
+    const DWORD refuse = FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag)) || (tag.FileAttributes & refuse)) {
+        CloseHandle(h);
+        return fail(err, cap, path8, merr);
+    }
+    ok = SetEndOfFile(h) && file_write_all(h, data, len) && (!(flags & ATOMIC_FLUSH) || FlushFileBuffers(h));
     const DWORD e2 = GetLastError();
     CloseHandle(h);
     return ok || fail(err, cap, path8, e2);
@@ -355,22 +382,42 @@ bool fs_mkdirs(const char* dir, char* err, u32 cap) {
         if (err && cap) snprintf(err, cap, "%s: exists and is not a directory", dir);
         return false;
     }
-    char parent[PATH_CAP];
-    if (!dir || strlen(dir) >= sizeof(parent)) {
+    char path[PATH_CAP];
+    if (!dir || !dir[0] || strlen(dir) >= sizeof(path)) {
         if (err && cap) snprintf(err, cap, "%s: invalid path", dir ? dir : "");
         return false;
     }
-    str_copy(parent, PATH_CAP, dir);
-    char* slash = strrchr(parent, '\\');
-    if (slash && slash - parent >= 2 && slash[-1] != ':') {
+    str_copy(path, PATH_CAP, dir);
+    const u32 full = (u32)strlen(path);
+    // Up (a loop, not recursion: a deeply nested path can't exhaust the stack): cut the last component off until an
+    // existing folder or a top-level one ("C:\x", "\\srv") is reached. Each cut leaves a NUL in `path`.
+    u32 have = 0;       // length of the existing folder prefix (0: none)
+    for (;;) {
+        char* slash = strrchr(path, '\\');
+        if (!slash || slash - path < 2 || slash[-1] == ':') break;
         *slash = 0;
-        if (!fs_mkdirs(parent, err, cap)) return false;
+        if (fs_wide(path, w, WPATH) && GetFileAttributesExW(w, GetFileExInfoStandard, &a)) {
+            if (!(a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                if (err && cap) snprintf(err, cap, "%s: exists and is not a directory", path);
+                return false;
+            }
+            have = (u32)(slash - path);
+            break;
+        }
     }
-    if (!fs_wide(dir, w, WPATH)) {
-        if (err && cap) snprintf(err, cap, "%s: invalid path", dir);
-        return false;
+    // Down: create each missing level (shallowest first), then `dir` itself.
+    for (u32 i = have; i <= full; ++i) {
+        if (i < full && path[i]) continue;
+        if (i > have) {
+            if (!fs_wide(path, w, WPATH)) {
+                if (err && cap) snprintf(err, cap, "%s: invalid path", path);
+                return false;
+            }
+            if (!CreateDirectoryW(w, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS)
+                return fail(err, cap, path, GetLastError());
+        }
+        if (i < full) path[i] = '\\';
     }
-    if (!CreateDirectoryW(w, nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return fail(err, cap, dir, GetLastError());
     return true;
 }
 

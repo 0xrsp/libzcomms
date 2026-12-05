@@ -18,16 +18,16 @@ bool path_rel_safe(const char* rel);
 // empty components are allowed).
 bool path_abs_safe(const char* path);
 // True when the shell's default action on the file could run code: AssocIsDangerous types and a fixed list
-// (programs, scripts, shortcuts, installers, macro documents, ...), no extension, or a name ending in '.' / ' ' /
-// a separator.
+// (programs, scripts, shortcuts, installers, macro documents, ...), a "{CLSID}" extension (handled by that COM
+// class), no extension, or a name ending in '.' / ' ' / a separator.
 bool path_opens_as_program(const char* path);
 // An http(s) URL safe to give to the shell / browser: "http://" or "https://" + a host, printable ASCII only,
 // without spaces, quotes, '<', '>', '\', '^', '`', '{', '|', '}' (what a browser's command line could split on);
 // shorter than 8192 bytes.
 bool url_web_safe(const char* url);
 // One path component (`len` bytes) that Win32 maps to a DOS device: CON, PRN, AUX, NUL, COM0-9, LPT0-9 (also with
-// superscript 1-3), CONIN$, CONOUT$, case-insensitive, with or without an extension, trailing spaces before the
-// first '.' ignored ("nul .txt").
+// superscript 1-3), CONIN$, CONOUT$, case-insensitive, with or without an extension or a ':' suffix ("con:x"),
+// trailing spaces before the first '.' / ':' ignored ("nul .txt").
 bool path_is_device_name(const char* s, u32 len);
 
 // ---- directories reported by a child process (sane-win-term pathcheck) ----
@@ -44,7 +44,8 @@ bool path_check_local(const char* in, char* out, u32 cap);
 // backslashes, '"', '%', control and bidi / format characters, invalid UTF-8. Pure.
 bool path_check_posix(const char* in, char* out, u32 cap);
 
-// Starts with two separators (UNC "\\host", "//host", "\\?\", "\\.\", mixed "\/") or "\??\". Pure.
+// Starts with two separators (UNC "\\host", "//host", "\\?\", "\\.\", mixed "\/") or "\??\" (the NT namespace:
+// "\??\UNC\host\x", "\??\C:\x"; '/' accepted for either separator). Pure.
 bool path_is_network_form(const char* p);
 // path_is_network_form of the full path (GetFullPathNameW, string-only), or its drive is a mapped network drive
 // (GetDriveTypeW == DRIVE_REMOTE). True ("can't tell") when the path doesn't convert or fit. Such paths are never

@@ -5,7 +5,7 @@
 // Program for CreateProcessW per o->search: app = lpApplicationName ("" = none: legacy cmdline-only). False with err.
 bool proc_resolve_program(const ProcOpts* o, wchar_t* app, u32 app_cap, char* err, u32 cap);
 // Command line: o->cmdline as is, else quote(app) + quoted args. NUL-terminated.
-bool proc_build_cmdline(const ProcOpts* o, const wchar_t* app, Vec<wchar_t>* cmd, char* err, u32 cap);
+bool proc_build_cmdline(const ProcOpts* o, wchar_t* app, u32 app_cap, Vec<wchar_t>* cmd, char* err, u32 cap);
 // Environment block with o->env / o->path_prepend applied. Returns 0 = nothing to change (inherit: pass null),
 // 1 = built into `out`, -1 = out of memory.
 int proc_build_env(const ProcOpts* o, Vec<wchar_t>* out);

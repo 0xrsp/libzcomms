@@ -24,17 +24,52 @@ static bool token_sid(TOKEN_INFORMATION_CLASS cls, u8* buf, DWORD cap, PSID* out
     return true;
 }
 
+// Integrity level (RID) of a mandatory label ACL; no label = medium.
+static DWORD label_level(PACL sacl) {
+    if (!sacl) return SECURITY_MANDATORY_MEDIUM_RID;
+    for (DWORD i = 0; i < sacl->AceCount; ++i) {
+        ACE_HEADER* ace = nullptr;
+        if (!GetAce(sacl, i, (void**)&ace) || ace->AceType != SYSTEM_MANDATORY_LABEL_ACE_TYPE) continue;
+        PSID sid = &((SYSTEM_MANDATORY_LABEL_ACE*)ace)->SidStart;
+        if (!IsValidSid(sid) || !*GetSidSubAuthorityCount(sid)) return SECURITY_MANDATORY_UNTRUSTED_RID;
+        return *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1u);
+    }
+    return SECURITY_MANDATORY_MEDIUM_RID;
+}
+
+static DWORD own_level() {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return SECURITY_MANDATORY_MEDIUM_RID;
+    alignas(8) u8 buf[128];
+    DWORD n = 0;
+    DWORD rid = SECURITY_MANDATORY_MEDIUM_RID;
+    if (GetTokenInformation(tok, TokenIntegrityLevel, buf, sizeof(buf), &n)) {
+        PSID sid = ((TOKEN_MANDATORY_LABEL*)buf)->Label.Sid;
+        if (sid && IsValidSid(sid) && *GetSidSubAuthorityCount(sid)) rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1u);
+    }
+    CloseHandle(tok);
+    return rid;
+}
+
 bool pipe_owned_by_us(void* pipe, bool user_only) {
     PSID owner = nullptr;
+    PACL label = nullptr;
     PSECURITY_DESCRIPTOR sd = nullptr;
-    if (GetSecurityInfo((HANDLE)pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, &owner, nullptr, nullptr, nullptr, &sd) !=
-        ERROR_SUCCESS)
+    if (GetSecurityInfo((HANDLE)pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION, &owner, nullptr,
+                        nullptr, &label, &sd) != ERROR_SUCCESS)
         return false;
     alignas(8) u8 ub[512];
     alignas(8) u8 ob[512];
     PSID user = nullptr, def_owner = nullptr;
-    const bool match = owner && ((token_sid(TokenUser, ub, sizeof(ub), &user) && EqualSid(owner, user)) ||
-                                 (!user_only && token_sid(TokenOwner, ob, sizeof(ob), &def_owner) && EqualSid(owner, def_owner)));
+    bool match = owner && ((token_sid(TokenUser, ub, sizeof(ub), &user) && EqualSid(owner, user)) ||
+                           (!user_only && token_sid(TokenOwner, ob, sizeof(ob), &def_owner) && EqualSid(owner, def_owner)));
+    // A low-integrity process of the same user can create a pipe under the name (owned by the user SID): don't send
+    // it our requests. An elevated client still accepts a medium server.
+    if (match) {
+        const DWORD own = own_level();
+        const DWORD want = own < SECURITY_MANDATORY_MEDIUM_RID ? own : (DWORD)SECURITY_MANDATORY_MEDIUM_RID;
+        match = label_level(label) >= want;
+    }
     if (sd) LocalFree(sd);
     return match;
 }

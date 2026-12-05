@@ -95,6 +95,33 @@ bool url_query_get(const char* q, const char* name, char* out, u32 cap) {
     return false;
 }
 
+bool url_plain_http_remote(const char* url) {
+    if (!url) return false;
+    u32 i = 0;
+    while (url[i] == ' ' || url[i] == '\t') ++i;
+    static const char SCHEME[] = "http://";
+    for (u32 k = 0; k < sizeof(SCHEME) - 1; ++k, ++i) {
+        const char c = url[i] >= 'A' && url[i] <= 'Z' ? (char)(url[i] + 32) : url[i];
+        if (c != SCHEME[k]) return false;
+    }
+    // Authority = up to the path / query / fragment ('\' too: WinHTTP and browsers treat it as '/').
+    const char* host = url + i;
+    u32 alen = 0;
+    while (host[alen] && host[alen] != '/' && host[alen] != '\\' && host[alen] != '?' && host[alen] != '#') ++alen;
+    if (memchr(host, '@', alen)) return true;   // userinfo ("localhost:pw@evil.com", "[::1]@evil.com"): don't guess
+    u32 n = 0;
+    if (host[0] == '[') {                       // IPv6 literal
+        while (n < alen && host[n] != ']') ++n;
+        return !(n == 4 && !strncmp(host, "[::1", 4));
+    }
+    while (n < alen && host[n] != ':') ++n;
+    if (n == 9 && !_strnicmp(host, "localhost", 9)) return false;
+    if (n < 5 || strncmp(host, "127.", 4) != 0) return true;
+    for (u32 k = 4; k < n; ++k)
+        if ((host[k] < '0' || host[k] > '9') && host[k] != '.') return true;
+    return false;
+}
+
 bool url_form_add(Vec<char>* form, const char* name, const char* value) {
     if (form->count && !vec_push(form, '&')) return false;
     if (!url_encode_append(form, name, (u32)strlen(name)) || !vec_push(form, '=')) return false;

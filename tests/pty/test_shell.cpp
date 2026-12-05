@@ -148,6 +148,21 @@ TEST(test_shell_trusted_sources, "shell: built-ins ignore %ComSpec% / %ProgramFi
         DeleteFileW(p);
     }
     {
+        // "<Windows>\..\<temp dir>" names a folder outside the Windows directory: still per-user.
+        wchar_t win[MAX_PATH], path_var[MAX_PATH * 3];
+        const UINT wn = GetSystemWindowsDirectoryW(win, MAX_PATH);
+        if (wn > 2 && wn < MAX_PATH && _wcsnicmp(win, abs_dir, 2) == 0 && abs_dir[2] == L'\\') {
+            swprintf(path_var, ARRAY_COUNT(path_var), L"\"%s\\..%s\"", win, abs_dir + 2);
+            EnvGuard g(L"PATH", path_var);
+            swprintf(p, MAX_PATH, L"%s\\zc-shell-test-tool.exe", abs_dir);
+            CHECK(touch(p));
+            per_user = false;
+            CHECK(shell_find_on_path("zc-shell-test-tool.exe", found, sizeof(found), &per_user));
+            CHECKF(per_user, "'%s' passed for the Windows directory", found);
+            DeleteFileW(p);
+        }
+    }
+    {
         char sys_dir[SHELL_PATH_MAX];
         CHECK(shell_system_exe("cmd.exe", sys_dir, sizeof(sys_dir)));
         *strrchr(sys_dir, '\\') = 0;

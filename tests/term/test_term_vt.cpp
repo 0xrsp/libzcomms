@@ -363,6 +363,45 @@ TEST(test_term_osc_cwd_untrusted, "term: OSC cwd keeps only local absolute paths
     term_free(&t);
 }
 
+TEST(test_term_osc_cwd_too_long, "term: OSC 7 / 9;9 paths that don't fit are ignored, never stored truncated") {
+    Term t;
+    CHECK(term_init(&t, 20, 3, 0));
+    char long_path[TERM_CWD_MAX + 100];
+    memcpy(long_path, "C:\\", 3);
+    memset(long_path + 3, 'a', sizeof(long_path) - 4);
+    long_path[sizeof(long_path) - 1] = 0;
+    Vec<u8> s = {};
+    const char* prefixes[] = { "\x1b]9;9;", "\x1b]9;9;\"", "\x1b]7;file:///" };
+    for (u32 i = 0; i < ARRAY_COUNT(prefixes); ++i) {
+        feed(&t, "\x1b]9;9;C:\\good\x07");
+        t.cwd_changed = false;
+        s.count = 0;
+        vec_append(&s, (const u8*)prefixes[i], (u32)strlen(prefixes[i]));
+        vec_append(&s, (const u8*)long_path, (u32)strlen(long_path));
+        vec_append(&s, (const u8*)"\"\x07", 2);
+        if (i == 2) s.data[s.count - 2] = '/';
+        term_feed(&t, s.data, s.count);
+        CHECKF(!strcmp(t.cwd, "C:\\good") && !t.cwd_changed, "case %u: cwd became \"%.40s...\"", i, t.cwd);
+    }
+    // Percent-encoding that decodes to a path that fits is still accepted (only the decoded length counts).
+    s.count = 0;
+    vec_append(&s, (const u8*)"\x1b]7;file:///C:/", 15);
+    for (u32 i = 0; i < 400; ++i) vec_append(&s, (const u8*)"%41", 3);
+    vec_push(&s, (u8)0x07);
+    term_feed(&t, s.data, s.count);
+    CHECK(strlen(t.cwd) == 403 && !strncmp(t.cwd, "C:\\AAA", 6));
+    // Exactly TERM_CWD_MAX - 1 bytes still fits.
+    long_path[TERM_CWD_MAX - 1] = 0;
+    s.count = 0;
+    vec_append(&s, (const u8*)"\x1b]9;9;", 6);
+    vec_append(&s, (const u8*)long_path, TERM_CWD_MAX - 1);
+    vec_push(&s, (u8)0x07);
+    term_feed(&t, s.data, s.count);
+    CHECK(strlen(t.cwd) == TERM_CWD_MAX - 1);
+    vec_free(&s);
+    term_free(&t);
+}
+
 TEST(test_term_bell_seq, "term: BEL flag, seq counter") {
     Term t;
     CHECK(term_init(&t, 10, 2, 0));

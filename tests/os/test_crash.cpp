@@ -147,6 +147,57 @@ static bool dir_has_ext(const char* dir, const char* ext, u64* size) {
     return true;
 }
 
+// First file in `dir` matching `*<ext>` (UTF-8 full path).
+static bool dir_find(const char* dir, const char* ext, char* out, u32 cap) {
+    char pat[PATH_CAP];
+    snprintf(pat, sizeof(pat), "%s\\*%s", dir, ext);
+    wchar_t w[PATH_CAP];
+    if (!wide_from_utf8(w, ARRAY_COUNT(w), pat)) return false;
+    WIN32_FIND_DATAW fd = {};
+    HANDLE h = FindFirstFileW(w, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FindClose(h);
+    char name[PATH_CAP];
+    return utf8_from_wide(name, sizeof(name), fd.cFileName) && snprintf(out, cap, "%s\\%s", dir, name) < (int)cap;
+}
+
+// True when the file's DACL is protected and grants access only to this user, SYSTEM and Administrators.
+static bool file_is_private(const char* path8) {
+    wchar_t w[PATH_CAP];
+    if (!wide_from_utf8(w, ARRAY_COUNT(w), path8)) return false;
+    HANDLE token = nullptr;
+    alignas(8) u8 user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD n = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    const bool have_user = GetTokenInformation(token, TokenUser, user, sizeof(user), &n) != 0;
+    CloseHandle(token);
+    u8 system[SECURITY_MAX_SID_SIZE], admins[SECURITY_MAX_SID_SIZE];
+    DWORD sn = sizeof(system), an = sizeof(admins);
+    if (!have_user || !CreateWellKnownSid(WinLocalSystemSid, nullptr, system, &sn) ||
+        !CreateWellKnownSid(WinBuiltinAdministratorsSid, nullptr, admins, &an))
+        return false;
+    DWORD need = 0;
+    GetFileSecurityW(w, DACL_SECURITY_INFORMATION, nullptr, 0, &need);
+    if (!need) return false;
+    void* sd = malloc(need);
+    BOOL present = FALSE, defaulted = FALSE;
+    ACL* dacl = nullptr;
+    SECURITY_DESCRIPTOR_CONTROL ctl = 0;
+    DWORD rev = 0;
+    bool ok = sd && GetFileSecurityW(w, DACL_SECURITY_INFORMATION, sd, need, &need) &&
+              GetSecurityDescriptorDacl(sd, &present, &dacl, &defaulted) && present && dacl &&
+              GetSecurityDescriptorControl(sd, &ctl, &rev) && (ctl & SE_DACL_PROTECTED) && dacl->AceCount > 0;
+    for (DWORD i = 0; ok && i < dacl->AceCount; ++i) {
+        void* ace = nullptr;
+        ok = GetAce(dacl, i, &ace) && ((ACE_HEADER*)ace)->AceType == ACCESS_ALLOWED_ACE_TYPE;
+        if (!ok) break;
+        PSID sid = (PSID)&((ACCESS_ALLOWED_ACE*)ace)->SidStart;
+        ok = EqualSid(sid, ((TOKEN_USER*)user)->User.Sid) || EqualSid(sid, system) || EqualSid(sid, admins);
+    }
+    free(sd);
+    return ok;
+}
+
 TEST(test_os_crash_report, "os/crash: reports from crashing children") {
     if (IsDebuggerPresent()) return;     // unhandled exceptions would break into the debugger
     char exe_name[PATH_CAP];
@@ -186,6 +237,11 @@ TEST(test_os_crash_report, "os/crash: reports from crashing children") {
     u64 dmp_size = 0;
     CHECK(dir_has_ext(dir, ".dmp", &dmp_size) && dmp_size > 1024);
     CHECK(dir_has_ext(dir, "-crash-selftest-pid*.txt", nullptr));
+    // Report files are private (memory contents, command line): not readable through a shared folder's ACL.
+    char file[PATH_CAP];
+    CHECK(dir_find(dir, "-crash-selftest-pid*.txt", file, sizeof(file)) && file_is_private(file));
+    CHECK(dir_find(dir, ".dmp", file, sizeof(file)) && file_is_private(file));
+    CHECK(dir_find(dir, "latest.txt", file, sizeof(file)) && file_is_private(file));
 
     // 2. NULL function-pointer call (frame 0 = 0x0, frame 1 recovered from RSP); no disassembler hook.
     text = crash_child("nullcall", "crash-nullcall", &code, dir, sizeof(dir));

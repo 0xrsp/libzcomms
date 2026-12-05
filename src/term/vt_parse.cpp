@@ -168,6 +168,7 @@ void vt_byte(Term* t, u8 b) {
             p->state = VT_CSI_ENTRY;
         } else if (b == ']') {
             p->osc_len = 0;
+            p->osc_overflow = false;
             p->state = VT_OSC;
         } else if (b == 'P' || b == 'X' || b == '^' || b == '_') {
             p->state = VT_STRING_IGNORE;
@@ -231,8 +232,9 @@ void vt_byte(Term* t, u8 b) {
         if (b == 0x07) {
             vt_osc_dispatch(t);
             p->state = VT_GROUND;
-        } else if (b >= 0x20 && p->osc_len < VT_MAX_OSC - 1) {
-            p->osc[p->osc_len++] = (char)b;
+        } else if (b >= 0x20) {
+            if (p->osc_len < VT_MAX_OSC - 1) p->osc[p->osc_len++] = (char)b;
+            else p->osc_overflow = true;
         }
         break;
 

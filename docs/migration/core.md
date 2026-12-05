@@ -81,3 +81,24 @@ Two behaviours existed under the same names:
 - App-specific helpers stay in the apps (`test_cred_prefix`, `test_data_path`, LW git fixtures, peregrine fuzz /
   PDB helpers); LW's per-test child-process parallel runner (`-j`) and peregrine's `s_tests[]` table are not in the
   library runner — those apps can keep their own `main` and use only the header + registry.
+
+## Hardening (security review)
+
+Fixes that change behaviour only for malformed input or misuse; no option keeps the old behaviour (nothing relied
+on it):
+
+- **json.h**: `json_get` compares whole keys: a key containing `\u0000` (`"a\u0000b"`) no longer matches `"a"`.
+  `JsonNode` gained `klen` (key length; the struct stays 40 bytes). `json_key` returns `""` for an out-of-range node.
+  `json_u64` parses by hand: digits only (or `0x` + hex digits), so `" -1"` / `"+5"` / `"0x-1"` / `"0x"` / text with an
+  embedded NUL and values above 2^64 − 1 now return false (before: `_strtoui64` skipped blanks, negated `-1` to
+  2^64 − 1, clamped overflow to 2^64 − 1 and read `"0x"` as 0). The JSON writer keeps commas between values nested
+  deeper than its 63-level comma table (they used to run together: `[12]` for `[1,2]`).
+- **vec.h / json.h / strpool.h**: `vec_append`, `buf_append` and `strpool_add` / `strpool_intern` accept a source
+  inside their own storage (`strpool_intern(p, strpool_get(p, x))`, `buf_append(b, b->data + i, n)`): it used to be
+  read after the reallocation freed it.
+- **str.h**: `utf8_from_wide_trunc` / `wide_from_utf8_trunc` leave `out` NUL-terminated on every failure path and
+  never copy more than the converted text. `path_is_network` is also true for `\??\...` (NT prefix that Win32 file
+  APIs pass through, e.g. `\??\UNC\host\share`).
+- **test.h**: the runner exits (code 2) instead of using a cut or empty temp-folder name (it deletes that folder
+  recursively), removes a link standing in for the temp folder instead of following it, and `test_temp_path(8)`
+  return `""` rather than a cut path.

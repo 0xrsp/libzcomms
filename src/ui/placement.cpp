@@ -18,9 +18,13 @@ bool save_placement(void* hwnd, WinPlacement* out) {
     return true;
 }
 
+// Far beyond any virtual screen; keeps x + w / y + h inside i32 for corrupt settings.
+constexpr i32 SAVED_COORD_MAX = 1 << 24;
+
 static bool saved_usable(const WinPlacement* s, const PlacementOptions* o) {
     return s && s->valid && s->w > 0 && s->h > 0 && s->w >= o->min_saved_w && s->h >= o->min_saved_h &&
-           s->w < 65536 && s->h < 65536;
+           s->w < 65536 && s->h < 65536 && s->x > -SAVED_COORD_MAX && s->x < SAVED_COORD_MAX && s->y > -SAVED_COORD_MAX &&
+           s->y < SAVED_COORD_MAX;
 }
 
 bool placement_compute(const WinPlacement* saved, bool saved_on_monitor, const PlacementOptions* o_, f32 dpi_scale,
@@ -36,9 +40,11 @@ bool placement_compute(const WinPlacement* saved, bool saved_on_monitor, const P
     if (!(dpi_scale > 0.0f) || dpi_scale > 16.0f) dpi_scale = 1.0f;     // also NaN
     const i32 ww = work->right - work->left, wh = work->bottom - work->top;
     const i32 pct = o->max_work_percent > 0 && o->max_work_percent <= 100 ? o->max_work_percent : 100;
-    i32 w = (i32)((f32)o->default_w * dpi_scale), h = (i32)((f32)o->default_h * dpi_scale);
-    if (w > ww * pct / 100) w = ww * pct / 100;
-    if (h > wh * pct / 100) h = wh * pct / 100;
+    const i32 max_w = (i32)((i64)ww * pct / 100), max_h = (i32)((i64)wh * pct / 100);
+    // Clamped in float: a huge default size × scale must not overflow the conversion to i32.
+    const f32 fw = (f32)o->default_w * dpi_scale, fh = (f32)o->default_h * dpi_scale;
+    const i32 w = !(fw < (f32)max_w) ? max_w : fw > 0.0f ? (i32)fw : 0;
+    const i32 h = !(fh < (f32)max_h) ? max_h : fh > 0.0f ? (i32)fh : 0;
     r->left = work->left + (ww - w) / 2;
     r->top = work->top + (wh - h) / 2;
     r->right = r->left + w;

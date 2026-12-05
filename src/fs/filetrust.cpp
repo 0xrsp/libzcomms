@@ -4,6 +4,7 @@
 #include "zc/str.h"
 #include <windows.h>
 #include <aclapi.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +15,13 @@ constexpr u32 WPATH = 4096;
 // Principals that stand for "other users" when they may write.
 const WELL_KNOWN_SID_TYPE BROAD_SIDS[] = {
     WinWorldSid, WinAuthenticatedUserSid, WinBuiltinUsersSid, WinInteractiveSid, WinBuiltinGuestsSid, WinAnonymousSid,
+    WinLocalSid, WinConsoleLogonSid, WinNetworkSid, WinBatchSid, WinRemoteLogonIdSid, WinThisOrganizationSid,
+    WinOtherOrganizationSid, WinLocalAccountSid, WinLocalAccountAndAdministratorSid, WinBuiltinRemoteDesktopUsersSid,
+    WinBuiltinPowerUsersSid, WinBuiltinAnyPackageSid, WinRestrictedCodeSid,
 };
+// Domain / machine groups (S-1-5-21-<domain>-<rid>) that hold every account: Domain Users (or the local "None"
+// group), Domain Guests, Domain Computers.
+const DWORD BROAD_DOMAIN_RIDS[] = { 513, 514, 515 };
 
 const DWORD FILE_WRITE_RIGHTS = FILE_WRITE_DATA | FILE_APPEND_DATA | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL;
 const DWORD DIR_WRITE_RIGHTS = FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_DELETE_CHILD | WRITE_DAC | WRITE_OWNER |
@@ -34,6 +41,17 @@ static void set_why(char* why, u32 cap, const char* text) {
 
 // True when "<path>:Zone.Identifier" is absent or says ZoneId 0 (this computer) / 1 (intranet).
 static bool zone_ok(const char* path8, char* why, u32 cap) {
+    // "<name>:Zone.Identifier" is only the file's stream when the name is used as it is: a stream path ("x.ini:s",
+    // "x.ini::$DATA") or a name Win32 trims ("x.ini.", "x.ini ") opens the file but would look up a stream that
+    // isn't there. Such a path is refused instead of passing as "no mark".
+    const char* name = path8;
+    for (const char* p = path8; *p; ++p)
+        if (*p == '\\' || *p == '/') name = p + 1;
+    const size_t nl = strlen(name);
+    if (strchr(name, ':') || (nl && (name[nl - 1] == '.' || name[nl - 1] == ' '))) {
+        set_why(why, cap, "the path is not a plain file name");
+        return false;
+    }
     const size_t n = strlen(path8);
     char* ads8 = (char*)malloc(n + 20);
     wchar_t ads[WPATH];
@@ -100,20 +118,57 @@ static bool trusted_owner(PSID owner, PSID user) {
            IsWellKnownSid(owner, WinLocalSystemSid) || is_trusted_installer(owner);
 }
 
+static bool is_broad_sid(PSID sid) {
+    for (u32 k = 0; k < ARRAY_COUNT(BROAD_SIDS); ++k)
+        if (IsWellKnownSid(sid, BROAD_SIDS[k])) return true;
+    const SID_IDENTIFIER_AUTHORITY nt = SECURITY_NT_AUTHORITY;
+    const SID_IDENTIFIER_AUTHORITY* auth = GetSidIdentifierAuthority(sid);
+    const u8 n = *GetSidSubAuthorityCount(sid);
+    if (!auth || memcmp(auth, &nt, sizeof(nt)) != 0 || n != 5) return false;
+    if (*GetSidSubAuthority(sid, 0) != (DWORD)SECURITY_NT_NON_UNIQUE) return false;
+    const DWORD rid = *GetSidSubAuthority(sid, 4);
+    for (u32 k = 0; k < ARRAY_COUNT(BROAD_DOMAIN_RIDS); ++k)
+        if (rid == BROAD_DOMAIN_RIDS[k]) return true;
+    return false;
+}
+
+// The access mask and SID of an allow ACE (plain, callback / conditional, object); false for other ACE types or a
+// SID that doesn't fit in the ACE.
+static bool allow_ace(const ACE_HEADER* h, DWORD* mask, PSID* sid) {
+    const u8* p = (const u8*)h;
+    u32 off;
+    switch (h->AceType) {
+    case ACCESS_ALLOWED_ACE_TYPE:
+    case ACCESS_ALLOWED_CALLBACK_ACE_TYPE: off = (u32)offsetof(ACCESS_ALLOWED_ACE, SidStart); break;
+    case ACCESS_ALLOWED_OBJECT_ACE_TYPE:
+    case ACCESS_ALLOWED_CALLBACK_OBJECT_ACE_TYPE: {
+        if (h->AceSize < offsetof(ACCESS_ALLOWED_OBJECT_ACE, ObjectType)) return false;
+        const DWORD flags = ((const ACCESS_ALLOWED_OBJECT_ACE*)h)->Flags;
+        off = (u32)offsetof(ACCESS_ALLOWED_OBJECT_ACE, ObjectType) + ((flags & ACE_OBJECT_TYPE_PRESENT) ? 16 : 0) +
+              ((flags & ACE_INHERITED_OBJECT_TYPE_PRESENT) ? 16 : 0);
+        break;
+    }
+    default: return false;
+    }
+    // A SID is 8 bytes + 4 per sub-authority (count at byte 1).
+    if ((u32)h->AceSize < off + 8 || (u32)h->AceSize < off + 8 + 4u * p[off + 1]) return false;
+    *mask = ((const ACCESS_ALLOWED_ACE*)h)->Mask;
+    *sid = (PSID)(p + off);
+    return IsValidSid(*sid) != 0;
+}
+
 // True when an allow ACE that applies to the object itself gives a broad principal any of `rights`. Deny ACEs are
-// not credited (stricter).
+// not credited (stricter); conditional (callback) allow ACEs count as if their condition held.
 static bool broad_write(PACL dacl, DWORD rights) {
     if (!dacl) return true;     // NULL DACL: full access for everyone
     for (DWORD i = 0; i < dacl->AceCount; ++i) {
         void* ace = nullptr;
         if (!GetAce(dacl, i, &ace) || !ace) continue;
         const ACE_HEADER* h = (const ACE_HEADER*)ace;
-        if (h->AceType != ACCESS_ALLOWED_ACE_TYPE || (h->AceFlags & INHERIT_ONLY_ACE)) continue;
-        const ACCESS_ALLOWED_ACE* a = (const ACCESS_ALLOWED_ACE*)ace;
-        if (!(a->Mask & rights)) continue;
-        PSID sid = (PSID)&a->SidStart;
-        for (u32 k = 0; k < ARRAY_COUNT(BROAD_SIDS); ++k)
-            if (IsWellKnownSid(sid, BROAD_SIDS[k])) return true;
+        DWORD mask = 0;
+        PSID sid = nullptr;
+        if ((h->AceFlags & INHERIT_ONLY_ACE) || !allow_ace(h, &mask, &sid)) continue;
+        if ((mask & rights) && is_broad_sid(sid)) return true;
     }
     return false;
 }
@@ -170,7 +225,9 @@ bool file_trust_ok(const char* path8, u32 flags, char* why, u32 cap) {
         return false;
     }
     memcpy(dir, path8, n + 1);
-    char* slash = strrchr(dir, '\\');
+    char* slash = nullptr;      // the last separator of either kind: "C:\a/b.ini" is in "C:\a/", not "C:\"
+    for (char* p = dir; *p; ++p)
+        if (*p == '\\' || *p == '/') slash = p;
     if (!slash) {
         free(dir);
         set_why(why, cap, "the path has no folder");

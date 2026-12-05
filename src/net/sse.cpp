@@ -101,17 +101,20 @@ void sse_feed(SseParser* p, const char* b, u32 len, SseFn fn, void* user) {
         while (j < len && b[j] != '\n' && b[j] != '\r') ++j;
         if (j == len) {         // partial line: keep it (bounded: an endless line is cut, its event dropped)
             const u32 n = j - i;
-            if ((u64)p->line.count + n > SSE_MAX_EVENT) {
+            if (p->skip_line) return;
+            if ((u64)p->line.count + n > SSE_MAX_EVENT || !vec_append(&p->line, b + i, n)) {
                 p->line.count = 0;
                 p->oversized = true;
-            } else if (!vec_append(&p->line, b + i, n)) {
-                p->line.count = 0;
-                p->oversized = true;
+                p->skip_line = true;
             }
             return;
         }
-        if (p->line.count) {
+        if (p->skip_line) {     // the tail of a cut line is not a line of its own
+            p->skip_line = false;
+            p->line.count = 0;
+        } else if (p->line.count) {
             if (vec_append(&p->line, b + i, j - i)) process_line(p, p->line.data, p->line.count, fn, user);
+            else p->oversized = true;       // out of memory: the line is lost, so is its event
             p->line.count = 0;
         } else {
             process_line(p, b + i, j - i, fn, user);
@@ -133,5 +136,6 @@ void sse_finish(SseParser* p, SseFn fn, void* user) {
         process_line(p, p->line.data, p->line.count, fn, user);
         p->line.count = 0;
     }
+    p->skip_line = false;
     reset_event(p);
 }

@@ -279,6 +279,14 @@ static bool put_byte(Vec<char>* out, char ch, bool single_line) {
     return put_n(out, &ch, 1);
 }
 
+// A key or section name: CR / LF become spaces so a name can never start a line of its own (an injected
+// "[Section]" or "Key=Value").
+static bool put_name(Vec<char>* out, const char* s) {
+    bool ok = true;
+    for (const char* p = s ? s : ""; *p && ok; ++p) ok = put_byte(out, *p, true);
+    return ok;
+}
+
 static bool needs_quotes(const char* v, u32 n, u32 flags) {
     if (!n) return false;
     if (is_blank(v[0]) || is_blank(v[n - 1]) || v[0] == '"') return true;
@@ -294,11 +302,11 @@ static bool needs_quotes(const char* v, u32 n, u32 flags) {
 bool ini_put_section(Vec<char>* out, const char* name) {
     bool ok = true;
     if (out->count) ok = put(out, "\r\n");
-    return ok && put(out, "[") && put(out, name) && put(out, "]\r\n");
+    return ok && put(out, "[") && put_name(out, name) && put(out, "]\r\n");
 }
 
 bool ini_put_n_ex(Vec<char>* out, const char* key, const char* v, u32 n, u32 flags) {
-    bool ok = put(out, key) && put(out, "=");
+    bool ok = put_name(out, key) && put(out, "=");
     const bool verbatim = (flags & INI_QUOTES_VERBATIM) != 0;
     if (!needs_quotes(v, n, flags)) {
         if (verbatim)
@@ -340,13 +348,13 @@ bool ini_put_n(Vec<char>* out, const char* key, const char* v, u32 n) { return i
 bool ini_put(Vec<char>* out, const char* key, const char* v) { return ini_put_ex(out, key, v, 0); }
 
 bool ini_put_verbatim(Vec<char>* out, const char* key, const char* v) {
-    bool ok = put(out, key) && put(out, "=");
+    bool ok = put_name(out, key) && put(out, "=");
     for (const char* p = v ? v : ""; *p && ok; ++p) ok = put_byte(out, *p, true);
     return ok && put(out, "\r\n");
 }
 
 static bool put_num(Vec<char>* out, const char* key, const char* num) {
-    return put(out, key) && put(out, "=") && put(out, num) && put(out, "\r\n");
+    return put_name(out, key) && put(out, "=") && put(out, num) && put(out, "\r\n");
 }
 
 bool ini_put_u64(Vec<char>* out, const char* key, u64 v) {

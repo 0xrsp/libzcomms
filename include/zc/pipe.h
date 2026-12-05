@@ -4,8 +4,11 @@
 // Built from peregrine's src/mcp/host.cpp and multi-acc-ade's src/mcp/pipe_host.cpp + bridge.cpp.
 //
 // Security: the pipe's DACL grants GENERIC_ALL to the current user only ("D:P(A;;GA;;;<user SID>)", optionally plus
-// Administrators), PIPE_REJECT_REMOTE_CLIENTS, FILE_FLAG_FIRST_PIPE_INSTANCE (no squatting on an existing name); clients
-// connect with SECURITY_ANONYMOUS impersonation and refuse a pipe whose owner isn't this user.
+// Administrators) and its mandatory label is the server's own integrity level with no read / write up (lower-integrity
+// processes of the user can't open it), PIPE_REJECT_REMOTE_CLIENTS, FILE_FLAG_FIRST_PIPE_INSTANCE (no squatting on an
+// existing name; later instances are created while another one is open, so the name is never free); clients connect
+// with SECURITY_ANONYMOUS impersonation and refuse a pipe whose owner isn't this user or whose integrity label is
+// below their own (capped at medium: a low-integrity squatter).
 #include "zc/lines.h"
 
 constexpr u32 PIPE_WAIT_FOREVER = 0xFFFFFFFFu;
@@ -14,10 +17,13 @@ constexpr u32 PIPE_MAX_CLIENTS_LIMIT = 64;
 constexpr u32 PIPE_BUF_DEFAULT = 64 * 1024;
 
 // Security descriptor for a pipe of the current user ("D:P(A;;GA;;;<user SID>)", + "(A;;GA;;;BA)" with
-// allow_admins). Free with LocalFree. Null on failure (GetLastError).
-void* pipe_security_descriptor(bool allow_admins);
+// allow_admins, + "S:(ML;;NWNR;;;<own level>)" with integrity_label when the process is at medium or above).
+// Free with LocalFree. Null on failure (GetLastError).
+void* pipe_security_descriptor(bool allow_admins, bool integrity_label = true);
 // True when the pipe's owner is this process's user, or (unless user_only) its token's default owner (an elevated
-// process's objects are owned by Administrators). peregrine's verify_pipe_owner(p) = pipe_owned_by_us(p, true).
+// process's objects are owned by Administrators), and its integrity label (none = medium) is not below this process's
+// level capped at medium (refuses a pipe a low-integrity process of the user created under the name). The handle
+// needs READ_CONTROL. peregrine's verify_pipe_owner(p) = pipe_owned_by_us(p, true).
 bool pipe_owned_by_us(void* pipe, bool user_only = false);
 
 // ---- server ----
@@ -29,6 +35,9 @@ enum PipeServerFlags : u32 {
     PIPE_SERVER_ALLOW_ADMINS = 2,       // DACL also grants Administrators (a client running as another admin account)
     // An unterminated last line (the client disconnected mid-line) is still handled. Default: discarded.
     PIPE_SERVER_RUN_LAST_LINE = 4,
+    // No mandatory label: the pipe counts as medium integrity, so an elevated server also takes clients from the user's
+    // non-elevated processes (peregrine before the library). Default: labelled at the server's own level.
+    PIPE_SERVER_NO_INTEGRITY_LABEL = 8,
 };
 
 struct PipeServer;

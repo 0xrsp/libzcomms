@@ -9,13 +9,16 @@ u32 utf8_from_wide_trunc(char* out, u32 cap, const wchar_t* s) {
     if (!s || !*s) return 0;
     int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, out, (int)cap, nullptr, nullptr);
     if (n > 0) return (u32)n - 1;
-    // Too long: convert into a big enough buffer and cut at a code point boundary.
+    // Too long: convert into a big enough buffer and cut at a code point boundary. The failed call may have
+    // filled `out` without a NUL: clear it before any early return below.
+    out[0] = 0;
     const int need = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
     if (need <= 0) return 0;
     char* tmp = (char*)malloc((size_t)need);
     if (!tmp) return 0;
-    WideCharToMultiByte(CP_UTF8, 0, s, -1, tmp, need, nullptr, nullptr);
+    if (WideCharToMultiByte(CP_UTF8, 0, s, -1, tmp, need, nullptr, nullptr) != need) { free(tmp); return 0; }
     u32 len = cap - 1;
+    if (len > (u32)need - 1) len = (u32)need - 1;     // cap > INT_MAX fails the first call without being short
     while (len > 0 && ((u8)tmp[len] & 0xC0) == 0x80) --len;
     memcpy(out, tmp, len);
     out[len] = 0;
@@ -29,12 +32,14 @@ u32 wide_from_utf8_trunc(wchar_t* out, u32 cap, const char* s) {
     if (!s || !*s) return 0;
     int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap);
     if (n > 0) return (u32)n - 1;
+    out[0] = 0;     // the failed call may have filled `out` without a NUL
     const int need = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
     if (need <= 0) return 0;
     wchar_t* tmp = (wchar_t*)malloc((size_t)need * sizeof(wchar_t));
     if (!tmp) return 0;
-    MultiByteToWideChar(CP_UTF8, 0, s, -1, tmp, need);
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, tmp, need) != need) { free(tmp); return 0; }
     u32 len = cap - 1;
+    if (len > (u32)need - 1) len = (u32)need - 1;
     if (len > 0 && tmp[len - 1] >= 0xD800 && tmp[len - 1] <= 0xDBFF) --len;    // don't split a surrogate pair
     memcpy(out, tmp, len * sizeof(wchar_t));
     out[len] = 0;
@@ -197,6 +202,8 @@ static bool is_drive_letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a'
 bool path_is_network(const char* path8) {
     if (!path8) return false;
     if (is_sep(path8[0]) && is_sep(path8[1])) return true;     // UNC, \\?\..., \\.\..., //host/share
+    // "\??\" NT prefix: Win32 file APIs pass it through, so "\??\UNC\host\share" reaches the network.
+    if (is_sep(path8[0]) && path8[1] == '?' && path8[2] == '?' && is_sep(path8[3])) return true;
     if (!is_drive_letter(path8[0]) || path8[1] != ':') return false;
     // GetDriveTypeW asks the mount manager / redirector; it doesn't contact the server.
     const wchar_t root[4] = { (wchar_t)path8[0], L':', L'\\', 0 };

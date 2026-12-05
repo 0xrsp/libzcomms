@@ -76,6 +76,15 @@ static void remove_tree_at(wchar_t* path, size_t len, size_t cap) {
 }
 
 static void remove_tree(const wchar_t* dir) {
+    // A link in place of the folder itself is removed, never followed (enumerating it would delete the target's files).
+    const DWORD attrs = GetFileAttributesW(dir);
+    if (attrs == INVALID_FILE_ATTRIBUTES) return;
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) RemoveDirectoryW(dir);
+        else DeleteFileW(dir);
+        return;
+    }
+    if (!(attrs & FILE_ATTRIBUTE_DIRECTORY)) return;
     constexpr size_t CAP = 32768;
     wchar_t* path = (wchar_t*)malloc(CAP * sizeof(wchar_t));
     if (!path) return;
@@ -85,23 +94,32 @@ static void remove_tree(const wchar_t* dir) {
 
 const wchar_t* test_temp_path(const wchar_t* name, wchar_t* buf, u32 cap) {
     if (!s_temp_dir[0]) {
-        wchar_t tmp[MAX_PATH], wname[64];
-        GetTempPathW(MAX_PATH, tmp);
-        wide_from_utf8(wname, ARRAY_COUNT(wname), s_name);
-        swprintf(s_temp_dir, MAX_PATH, L"%s%s-%lu", tmp, wname, GetCurrentProcessId());
+        wchar_t tmp[MAX_PATH + 1], wname[64];
+        const DWORD n = GetTempPathW(ARRAY_COUNT(tmp), tmp);
+        // Never fall back to a cut or empty name: the folder is deleted recursively below and at the end of the run.
+        if (n == 0 || n >= ARRAY_COUNT(tmp) || (!wide_from_utf8(wname, ARRAY_COUNT(wname), s_name) && s_name[0]) ||
+            swprintf(s_temp_dir, MAX_PATH, L"%s%s-%lu", tmp, wname, GetCurrentProcessId()) <= 0) {
+            s_temp_dir[0] = 0;
+            fprintf(stderr, "test harness: no usable temp folder\n");
+            ExitProcess(2);
+        }
         // A folder of an earlier run whose process had the same id (ids are reused) must not leak into this run.
         remove_tree(s_temp_dir);
         CreateDirectoryW(s_temp_dir, nullptr);
     }
-    swprintf(buf, cap, L"%s\\%s", s_temp_dir, name);
+    if (!buf || !cap) return buf;
+    if (swprintf(buf, cap, L"%s\\%s", s_temp_dir, name ? name : L"") <= 0) buf[0] = 0;     // never a cut path
     return buf;
 }
 
 const char* test_temp_path8(const char* name, char* buf, u32 cap) {
     wchar_t wname[MAX_PATH], wpath[MAX_PATH];
-    wide_from_utf8(wname, MAX_PATH, name);
+    if (!buf || !cap) return buf;
+    buf[0] = 0;
+    // A name that doesn't convert must not turn into "" (the temp folder itself).
+    if (!wide_from_utf8(wname, MAX_PATH, name) && name && name[0]) return buf;
     test_temp_path(wname, wpath, MAX_PATH);
-    utf8_from_wide(buf, cap, wpath);
+    if (wpath[0]) utf8_from_wide(buf, cap, wpath);
     return buf;
 }
 

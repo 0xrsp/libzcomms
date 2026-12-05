@@ -192,3 +192,45 @@ TEST(test_file_trust, "fs: portable file trust (Mark of the Web, owner, ACLs)") 
     CHECK(!file_trust_ok("noslash.ini", FILETRUST_FOLDER_ACL, why, sizeof(why)));
     CHECK(file_trust_ok("whatever", 0, why, sizeof(why)));
 }
+
+TEST(test_file_trust_bypasses, "fs: file trust: more broad groups, conditional ACEs, '/' folders, stream paths") {
+    char dir[PATH_CAP], ini[PATH_CAP], why[256];
+    // Folders where a broad group other than the original six may add files: LOCAL, Remote Desktop Users, and a
+    // conditional (callback) allow ACE for Everyone.
+    const wchar_t* extra[] = { L"(A;;0x2;;;S-1-2-0)", L"(A;;0x2;;;RD)", L"(XA;;0x2;;;WD;(Member_of {SID(BA)}))" };
+    for (u32 i = 0; i < ARRAY_COUNT(extra); ++i) {
+        char name[32];
+        snprintf(name, sizeof(name), "trust-broad%u", i);
+        test_temp_path8(name, dir, sizeof(dir));
+        CHECKF(make_dir_with_acl(dir, extra[i]), "acl %u", i);
+        path_join(ini, sizeof(ini), dir, "app.ini");
+        CHECK(write_file(ini, "[General]\n"));
+        CHECKF(!file_trust_ok(ini, FILETRUST_ALL, why, sizeof(why)) && strstr(why, "its folder"), "acl %u: %s", i, why);
+        file_delete(ini);
+    }
+
+    // The folder of "<private>\sub/app.ini" is "sub" (open to Everyone), not the private one above it.
+    test_temp_path8("trust-slash", dir, sizeof(dir));
+    CHECK(make_dir_with_acl(dir, L""));
+    char sub[PATH_CAP];
+    path_join(sub, sizeof(sub), dir, "sub");
+    CHECK(make_dir_with_acl(sub, L"(A;;0x2;;;WD)"));
+    snprintf(ini, sizeof(ini), "%s\\sub/app.ini", dir);
+    CHECK(write_file(ini, "[General]\n"));
+    CHECK(!file_trust_ok(ini, FILETRUST_ALL, why, sizeof(why)) && strstr(why, "its folder"));
+
+    // A Mark of the Web can't be skipped with a stream path or a name Win32 trims.
+    test_temp_path8("trust-ads", dir, sizeof(dir));
+    CHECK(make_dir_with_acl(dir, L""));
+    path_join(ini, sizeof(ini), dir, "app.ini");
+    CHECK(write_file(ini, "[General]\n"));
+    CHECK(write_ads(ini, "[ZoneTransfer]\r\nZoneId=3\r\n"));
+    const char* suffix[] = { "::$DATA", ".", " ", ":x" };
+    for (const char* s : suffix) {
+        char p[PATH_CAP];
+        snprintf(p, sizeof(p), "%s%s", ini, s);
+        CHECKF(!file_trust_ok(p, FILETRUST_ALL, why, sizeof(why)), "accepted %s", p);
+    }
+    CHECK(!file_trust_ok(ini, FILETRUST_ALL, why, sizeof(why)) && strstr(why, "Mark of the Web"));
+    file_delete(ini);
+}

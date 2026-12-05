@@ -51,11 +51,14 @@ template <class T> FORCE_INLINE bool vec_push(Vec<T>* v, const T& x) {
     return true;
 }
 
-// Appends n elements copied from src.
+// Appends n elements copied from src (src may point into v itself: it is re-based if the storage moves).
 template <class T> inline bool vec_append(Vec<T>* v, const T* src, u32 n) {
     if (n > 0xFFFFFFFFu - v->count) return false;
+    const uintptr_t base = (uintptr_t)v->data, at = (uintptr_t)src;
+    const bool inside = v->data && at >= base && at < base + (uintptr_t)v->cap * sizeof(T);
     if (!vec_reserve(v, v->count + n)) return false;
-    if (n) memcpy(v->data + v->count, src, (size_t)n * sizeof(T));
+    if (inside) src = (const T*)((uintptr_t)v->data + (at - base));
+    if (n) memmove(v->data + v->count, src, (size_t)n * sizeof(T));
     v->count += n;
     return true;
 }

@@ -117,3 +117,10 @@ Area `text` (`zc_text`, links `zc_core`; pure, no `<windows.h>`): UTF-8 decode /
 ## lw-github-gui (LW)
 
 Nothing in this area today.
+
+## Hardening (security review)
+
+- **ini**: the writers (`ini_put_section`, `ini_put*`, `ini_put_verbatim`, the typed `ini_put_*`) turn CR / LF in a
+  key or section name into spaces, like values already were, so a name can't inject a `[Section]` or `Key=Value`
+  line. Constant names (every current app) are written byte for byte as before.
+- **base64**: `base64_encode` leaves `out` as `""` (not the old contents) when it fails.

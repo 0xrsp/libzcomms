@@ -36,13 +36,13 @@ template <class C> static bool needs_quotes(const C* s) {
 }
 
 // MSVC CRT / CommandLineToArgvW rules: backslashes are literal unless they precede a quote; inside quotes, 2n
-// backslashes + quote = n backslashes + end, 2n+1 + quote = n backslashes + literal quote. All or nothing: false
-// (cmd unchanged) when out of memory.
-template <class C> static bool quote_arg(Vec<C>* cmd, const C* arg) {
+// backslashes + quote = n backslashes + end, 2n+1 + quote = n backslashes + literal quote. `force`: quoted even when
+// not needed. All or nothing: false (cmd unchanged) when out of memory.
+template <class C> static bool quote_arg(Vec<C>* cmd, const C* arg, bool force = false) {
     const u32 start = cmd->count;
     bool ok = true;
     if (cmd->count) ok = cvec_put(cmd, (C)' ');
-    if (!needs_quotes(arg)) {
+    if (!force && !needs_quotes(arg)) {
         u32 n = 0;
         while (arg[n]) ++n;
         ok = cvec_append(cmd, arg, n) && ok;
@@ -70,6 +70,22 @@ template <class C> static bool quote_arg(Vec<C>* cmd, const C* arg) {
 void cmdline_arg(Vec<char>* cmd, const char* arg) { quote_arg(cmd, arg ? arg : ""); }
 void proc_quote_arg(Vec<wchar_t>* cmd, const wchar_t* arg) { quote_arg(cmd, arg ? arg : L""); }
 
+// A .bat / .cmd runs as `cmd.exe /c "<command line>"`: cmd.exe parses the line again with its own rules, where `\"`
+// is no escape, `%VAR%` (and `!VAR!` with delayed expansion) expands even inside quotes, a line break ends the
+// command and `& | < > ^ ( )` outside quotes are operators. Arguments that can't reach the batch file as text are
+// refused; ones holding an operator are always quoted.
+template <class C> static bool batch_arg_ok(const C* s) {
+    for (; *s; ++s)
+        if (*s == '"' || *s == '%' || *s == '!' || *s == '\r' || *s == '\n') return false;
+    return true;
+}
+
+template <class C> static bool batch_arg_has_operator(const C* s) {
+    for (; *s; ++s)
+        if (*s == '&' || *s == '|' || *s == '<' || *s == '>' || *s == '^' || *s == '(' || *s == ')') return true;
+    return false;
+}
+
 // ---- program search ---------------------------------------------------------------------------------
 
 static bool file_exists_w(const wchar_t* p) {
@@ -93,6 +109,14 @@ static const wchar_t* base_name_w(const wchar_t* p) {
 static bool runnable_ext_w(const wchar_t* name) {
     const wchar_t* dot = wcsrchr(base_name_w(name), L'.');
     return dot && (!_wcsicmp(dot, L".exe") || !_wcsicmp(dot, L".com"));
+}
+
+// Windows ignores trailing dots and spaces in a file name ("x.cmd." runs x.cmd).
+static bool is_batch_w(const wchar_t* path) {
+    const wchar_t* base = base_name_w(path);
+    size_t n = wcslen(base);
+    while (n && (base[n - 1] == L'.' || base[n - 1] == L' ')) --n;
+    return n >= 4 && (!_wcsnicmp(base + n - 4, L".bat", 4) || !_wcsnicmp(base + n - 4, L".cmd", 4));
 }
 
 static bool copy_w(wchar_t* out, u32 cap, const wchar_t* s) {
@@ -250,7 +274,38 @@ bool proc_resolve_program(const ProcOpts* o, wchar_t* app, u32 app_cap, char* er
     return ok;
 }
 
-bool proc_build_cmdline(const ProcOpts* o, const wchar_t* app, Vec<wchar_t>* cmd, char* err, u32 cap) {
+// A batch file runs through cmd.exe, which parses the whole line again. Started as `cmd.exe /s /c "<line>"` with
+// the system's cmd.exe as the program: `/s` strips exactly the outer quote pair, so the line reaches cmd.exe as built
+// here (CreateProcessW's implicit `cmd /c <line>` strips the first and last quote of a line that starts with one,
+// which can move an operator out of its quotes).
+static bool batch_cmdline(const ProcOpts* o, wchar_t* app, u32 app_cap, Vec<wchar_t>* cmd, char* err, u32 cap) {
+    if (!batch_arg_ok(app)) { snprintf(err, cap, "batch file path can't hold \" %% ! or a line break"); return false; }
+    Vec<wchar_t> line = {};
+    bool ok = quote_arg(&line, (const wchar_t*)app, true);     // the path is parsed by cmd.exe too: always quoted
+    for (u32 i = 0; ok && i < o->arg_count; ++i) {
+        wchar_t* a = wide_dup(o->args && o->args[i] ? o->args[i] : "");
+        if (!a) { vec_free(&line); snprintf(err, cap, "bad argument %u", i); return false; }
+        if (!batch_arg_ok((const wchar_t*)a)) {
+            free(a);
+            vec_free(&line);
+            snprintf(err, cap, "argument %u can't be passed to a batch file (\" %% ! or a line break)", i);
+            return false;
+        }
+        ok = quote_arg(&line, (const wchar_t*)a, batch_arg_has_operator((const wchar_t*)a));
+        free(a);
+    }
+    static const wchar_t PREFIX[] = L"cmd.exe /s /c \"";
+    ok = ok && cvec_append(cmd, PREFIX, ARRAY_COUNT(PREFIX) - 1) && cvec_append(cmd, line.data, line.count) &&
+         cvec_put(cmd, L'"');
+    vec_free(&line);
+    if (!ok) { snprintf(err, cap, "out of memory"); return false; }
+    const UINT n = GetSystemDirectoryW(app, app_cap);
+    if (!n || n + 9 > app_cap) { snprintf(err, cap, "can't find cmd.exe"); return false; }
+    memcpy(app + n, L"\\cmd.exe", 9 * sizeof(wchar_t));
+    return true;
+}
+
+bool proc_build_cmdline(const ProcOpts* o, wchar_t* app, u32 app_cap, Vec<wchar_t>* cmd, char* err, u32 cap) {
     cmd->count = 0;
     if (o->cmdline && o->cmdline[0]) {
         wchar_t* w = wide_dup(o->cmdline);
@@ -258,8 +313,10 @@ bool proc_build_cmdline(const ProcOpts* o, const wchar_t* app, Vec<wchar_t>* cmd
         const bool ok = cvec_append(cmd, w, (u32)wcslen(w));
         free(w);
         if (!ok) { snprintf(err, cap, "out of memory"); return false; }
+    } else if (is_batch_w(app)) {
+        if (!batch_cmdline(o, app, app_cap, cmd, err, cap)) return false;
     } else {
-        if (!quote_arg(cmd, app)) { snprintf(err, cap, "out of memory"); return false; }
+        if (!quote_arg(cmd, (const wchar_t*)app)) { snprintf(err, cap, "out of memory"); return false; }
         for (u32 i = 0; i < o->arg_count; ++i) {
             wchar_t* a = wide_dup(o->args && o->args[i] ? o->args[i] : "");
             if (!a) { snprintf(err, cap, "bad argument %u", i); return false; }
@@ -296,8 +353,16 @@ int proc_build_env(const ProcOpts* o, Vec<wchar_t>* out) {
         free(pre);
         return -1;
     }
-    for (u32 i = 0; i < o->env_count; ++i)
-        if (o->env && o->env[i] && strchr(o->env[i], '=')) over[i] = wide_dup(o->env[i]);
+    for (u32 i = 0; i < o->env_count; ++i) {
+        if (!o->env || !o->env[i] || !strchr(o->env[i], '=')) continue;
+        // An override that can't be applied must not leave the inherited value (a secret it removes) in place.
+        if (!(over[i] = wide_dup(o->env[i]))) {
+            for (u32 j = 0; j < i; ++j) free(over[j]);
+            free(over);
+            free(pre);
+            return -1;
+        }
+    }
     bool path_done = false, ok = true;
     auto add = [&](const wchar_t* s, u32 n) { ok = cvec_append(out, s, n) && ok; };
     auto emit = [&](const wchar_t* e, u32 nl) {

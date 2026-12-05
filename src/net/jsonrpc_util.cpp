@@ -42,7 +42,13 @@ void jrpc_write_value(JsonWriter* w, const JsonDoc* d, u32 node) {
         case JSON_OBJECT:
             jw_obj_begin(w);
             for (u32 c = n->first; c != JSON_NONE; c = d->nodes.data[c].next) {
-                jw_key(w, json_key(d, c));
+                // The key by its length (it may contain \u0000, which json_key's C string would cut): written as a
+                // string, then the ':' that jw_key writes.
+                const JsonNode* k = &d->nodes.data[c];
+                if (k->key == JSON_NONE) jw_str_n(w, "", 0);
+                else jw_str_n(w, d->strs.data + k->key, k->klen);
+                buf_append(w->out, ":", 1);
+                w->after_key = true;
                 jrpc_write_value(w, d, c);
             }
             jw_obj_end(w);

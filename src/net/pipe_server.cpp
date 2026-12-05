@@ -43,7 +43,23 @@ struct PipeServer {
     PipeClientSlot clients[PIPE_MAX_CLIENTS_LIMIT];
 };
 
-void* pipe_security_descriptor(bool allow_admins) {
+// Mandatory label at the process's own integrity level, no read / write up. Without one the pipe counts as medium:
+// an elevated server would take requests from every non-elevated process of the user, and low-integrity processes
+// could still open it for reading (taking a pipe instance). "" below medium (nothing to raise).
+static const wchar_t* own_label(HANDLE tok) {
+    alignas(8) u8 buf[128];
+    DWORD n = 0;
+    if (!GetTokenInformation(tok, TokenIntegrityLevel, buf, sizeof(buf), &n)) return L"S:(ML;;NWNR;;;ME)";
+    PSID sid = ((TOKEN_MANDATORY_LABEL*)buf)->Label.Sid;
+    if (!sid || !IsValidSid(sid) || !*GetSidSubAuthorityCount(sid)) return L"S:(ML;;NWNR;;;ME)";
+    const DWORD rid = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1u);
+    if (rid >= SECURITY_MANDATORY_SYSTEM_RID) return L"S:(ML;;NWNR;;;SI)";
+    if (rid >= SECURITY_MANDATORY_HIGH_RID) return L"S:(ML;;NWNR;;;HI)";
+    if (rid >= SECURITY_MANDATORY_MEDIUM_RID) return L"S:(ML;;NWNR;;;ME)";
+    return L"";
+}
+
+void* pipe_security_descriptor(bool allow_admins, bool integrity_label) {
     HANDLE tok = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return nullptr;
     union {
@@ -53,10 +69,11 @@ void* pipe_security_descriptor(bool allow_admins) {
     DWORD n = 0;
     wchar_t* sid = nullptr;
     const bool ok = GetTokenInformation(tok, TokenUser, &info, sizeof(info), &n) && ConvertSidToStringSidW(info.user.User.Sid, &sid);
+    const wchar_t* label = ok && integrity_label ? own_label(tok) : L"";
     CloseHandle(tok);
     if (!ok) return nullptr;
-    wchar_t sddl[320];
-    const int len = _snwprintf_s(sddl, ARRAY_COUNT(sddl), _TRUNCATE, L"D:P(A;;GA;;;%s)%s", sid, allow_admins ? L"(A;;GA;;;BA)" : L"");
+    wchar_t sddl[352];
+    const int len = _snwprintf_s(sddl, ARRAY_COUNT(sddl), _TRUNCATE, L"D:P(A;;GA;;;%s)%s%s", sid, allow_admins ? L"(A;;GA;;;BA)" : L"", label);
     LocalFree(sid);
     PSECURITY_DESCRIPTOR sd = nullptr;
     if (len <= 0 || !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, nullptr)) return nullptr;
@@ -133,13 +150,15 @@ static DWORD WINAPI listener_thread(void* arg) {
     PipeServer* s = a.s;
     if (s->cfg.on_thread_start) s->cfg.on_thread_start(s->cfg.dispatch_user, true);
     HANDLE p = a.first;
-    while (!s->stop) {
-        if (!p) p = new_instance(s, false);
-        if (p == INVALID_HANDLE_VALUE) break;
+    while (!s->stop && p != INVALID_HANDLE_VALUE) {
         const bool connected = ConnectNamedPipe(p, nullptr) || GetLastError() == ERROR_PIPE_CONNECTED;
+        // The next instance is created while this one is still open, so the pipe never has zero instances: otherwise
+        // its name would be free for a moment (a client that just left), and a pipe someone else created under it
+        // (with their own DACL) would be joined by our next instance.
+        HANDLE next = s->stop ? INVALID_HANDLE_VALUE : new_instance(s, false);
         if (s->stop || !connected) {
             CloseHandle(p);
-            p = nullptr;
+            p = next;
             continue;
         }
         PipeClientSlot* slot = nullptr;
@@ -165,9 +184,9 @@ static DWORD WINAPI listener_thread(void* arg) {
             CloseHandle(p);                     // too many clients
         }
         ReleaseSRWLockExclusive(&s->lock);
-        p = nullptr;
+        p = next;
     }
-    if (p && p != INVALID_HANDLE_VALUE) CloseHandle(p);
+    if (p != INVALID_HANDLE_VALUE) CloseHandle(p);
     return 0;
 }
 
@@ -211,7 +230,7 @@ PipeServer* pipe_server_start(const PipeServerConfig* cfg, char* name_out, u32 c
         free(s);
         return nullptr;
     }
-    s->sd = pipe_security_descriptor((cfg->flags & PIPE_SERVER_ALLOW_ADMINS) != 0);
+    s->sd = pipe_security_descriptor((cfg->flags & PIPE_SERVER_ALLOW_ADMINS) != 0, !(cfg->flags & PIPE_SERVER_NO_INTEGRITY_LABEL));
     if (!s->sd) {
         err_set_win32(err, err_cap, GetLastError(), "could not build the pipe security descriptor");
         free(s);

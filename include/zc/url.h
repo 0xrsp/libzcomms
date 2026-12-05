@@ -13,5 +13,8 @@ bool url_decode(char* out, u32 cap, const char* s, u32 len, bool plus_space);
 // Looks up `name` in a query string ("a=1&b=2", a leading '?' and a trailing "#fragment" are skipped); names and
 // values are form-decoded. A name without '=' has the value "". False when absent or the value doesn't fit.
 bool url_query_get(const char* query, const char* name, char* out, u32 cap);
+// True for an http:// URL whose host isn't loopback (localhost, 127.x.y.z, [::1]): whatever is sent there (API keys)
+// crosses the network unencrypted.
+bool url_plain_http_remote(const char* url);
 // Appends "name=value" (preceded by '&' when the buffer isn't empty), both encoded. Not NUL-terminated.
 bool url_form_add(Vec<char>* form, const char* name, const char* value);

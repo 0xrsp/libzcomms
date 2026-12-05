@@ -91,6 +91,13 @@ Remaining differences for SWT:
   (32 lowercase hex).
 - A custom profile whose name is 64 bytes or longer is skipped instead of being cut (SWT's config never holds one:
   `CFG_NAME_MAX` = 64).
+- The broker is started with the system directory as its current directory (`lpDirectory` of the "runas"
+  `ShellExecuteEx`), not the GUI's: the elevated loader no longer searches the GUI's current directory for DLLs before
+  `pty_broker_main` moves to System32. Nothing else changes (the broker already switched to System32 first thing).
+- `shell_find_on_path` (and so the `pwsh` profile found on PATH) decides `per_user` on the normalized path
+  (`GetFullPathNameW`): a PATH entry like `C:\Program Files\..\Users\me\bin` is now reported per-user instead of
+  passing for Program Files. The returned path itself is unchanged. `per_user` is informational only (settings
+  page), so no option keeps the old classification.
 
 ## multi-acc-ade
 

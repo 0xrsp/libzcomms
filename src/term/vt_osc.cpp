@@ -84,7 +84,8 @@ void osc7(Term* t, const char* url) {
     if (!permissive && !host_is_local(t, url + 7, (size_t)(path - (url + 7)))) return;
     char buf[TERM_CWD_MAX];
     u32 n = 0;
-    for (const char* s = path; *s && n + 1 < sizeof(buf); ++s) {
+    const char* s = path;
+    for (; *s && n + 1 < sizeof(buf); ++s) {
         int hi, lo;
         if (*s == '%' && (hi = hex_digit(s[1])) >= 0 && (lo = hex_digit(s[2])) >= 0) {
             buf[n++] = (char)(hi * 16 + lo);
@@ -93,6 +94,7 @@ void osc7(Term* t, const char* url) {
             buf[n++] = *s;
         }
     }
+    if (*s) return;                     // doesn't fit: never a truncated path
     buf[n] = 0;
     if (strlen(buf) != n) return;       // %00
     char* p = buf;
@@ -106,6 +108,7 @@ void osc7(Term* t, const char* url) {
 // ConEmu: ESC ] 9 ; 9 ; "C:\path" ST (quotes optional).
 void osc9_9(Term* t, const char* s) {
     char buf[TERM_CWD_MAX];
+    if (strlen(s) >= sizeof(buf)) return;   // doesn't fit: never a truncated path
     str_copy(buf, sizeof(buf), s);
     char* p = buf;
     size_t len = strlen(p);
@@ -137,9 +140,11 @@ void vt_osc_dispatch(Term* t) {
         str_copy(t->title, TERM_TITLE_MAX, s);
         t->title_changed = true;
         break;
-    case 7: osc7(t, s); break;
+    case 7:     // a truncated OSC string never yields a cwd (the title above is display text: truncation is fine)
+        if (!p->osc_overflow) osc7(t, s);
+        break;
     case 9:
-        if (s[0] == '9' && s[1] == ';') osc9_9(t, s + 2);
+        if (!p->osc_overflow && s[0] == '9' && s[1] == ';') osc9_9(t, s + 2);
         break;
     default: break;
     }

@@ -169,6 +169,8 @@ static bool bcr_ctr(BCRYPT_KEY_HANDLE k, const u8* iv, const u8* src, u64 n, u8*
         dst += m;
         n -= m;
     }
+    SecureZeroMemory(ks, BCR_KS);       // keystream: XOR with the ciphertext gives the plaintext
+    SecureZeroMemory(ctr, sizeof(ctr));
     free(ks);
     return ok;
 }
@@ -192,6 +194,7 @@ static bool bcr_cfb128_dec(BCRYPT_KEY_HANDLE k, const u8* iv, const u8* src, u64
         dst += m;
         n -= m;
     }
+    SecureZeroMemory(ks, BCR_KS);
     free(ks);
     return ok;
 }
@@ -208,6 +211,7 @@ static bool bcr_cfb128_enc(BCRYPT_KEY_HANDLE k, const u8* iv, const u8* src, u64
             reg[i] = dst[off + i];
         }
     }
+    SecureZeroMemory(reg, sizeof(reg));
     return true;
 }
 

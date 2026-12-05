@@ -32,6 +32,11 @@ struct CrashConfig {
     u32 (*disasm)(const u8* bytes, u32 len, u64 addr, char* out, u32 cap);
     // Extra header lines (e.g. memory budget), each ending in '\n'.
     void (*header_extra)(char* out, u32 cap);
+
+    // Report files (.txt, .dmp, latest.txt) hold memory contents, the command line and breadcrumbs, so by default only
+    // this user, SYSTEM and Administrators can open them (protected DACL). true: they get the folder's inherited
+    // permissions instead (readable by whoever can read the folder).
+    bool shared_files;
 };
 
 // Installs the unhandled exception filter, CRT handlers, stack guarantee and a dormant writer thread (clean stack

@@ -118,6 +118,28 @@ TEST(test_term_osc_cwd_permissive, "term: cwd_permissive keeps the older OSC 7 /
                cases[i].cwd);
     }
 
+    // A truncated OSC string is never a cwd, even here: a long host pushes the path past the OSC buffer
+    // (before, the cut-off "C:\x\aaa..." prefix was stored).
+    Vec<u8> s = {};
+    feed(&t, "\x1b]9;9;C:\\good\x07");
+    const char* head = "\x1b]7;file://";
+    vec_append(&s, (const u8*)head, (u32)strlen(head));
+    for (u32 i = 0; i < VT_MAX_OSC - 100; ++i) vec_push(&s, (u8)'h');
+    vec_append(&s, (const u8*)"/C:/x/", 6);
+    for (u32 i = 0; i < 500; ++i) vec_push(&s, (u8)'a');
+    vec_push(&s, (u8)0x07);
+    t.cwd_changed = false;
+    term_feed(&t, s.data, s.count);
+    CHECKF(!strcmp(t.cwd, "C:\\good") && !t.cwd_changed, "cwd \"%.40s\"", t.cwd);
+    // Too long after decoding: ignored as well.
+    s.count = 0;
+    vec_append(&s, (const u8*)"\x1b]9;9;C:\\", 9);
+    for (u32 i = 0; i < TERM_CWD_MAX; ++i) vec_push(&s, (u8)'a');
+    vec_push(&s, (u8)0x07);
+    term_feed(&t, s.data, s.count);
+    CHECKF(!strcmp(t.cwd, "C:\\good"), "cwd \"%.40s\"", t.cwd);
+    vec_free(&s);
+
     // Switching back restores the strict rule.
     term_set_options(&t, nullptr);
     feed(&t, "\x1b]9;9;C:\\good\x07\x1b]9;9;//attacker/share\x07\x1b]7;file://attacker.example/C:/x\x07");

@@ -44,6 +44,11 @@ first_abs/line/take_reply/text/word_at/line_at`, `char_width`, `KeyMods`/`KMOD_*
 `input_paste` / `input_mouse` read the options from the `Term*` they get; with a null `Term*` they use the defaults.
 The hot paths (ASCII print, parser) have no option checks.
 
+Not an option (a fix in both modes, no app depends on it): an OSC 7 / 9;9 directory that doesn't fit is ignored
+instead of stored truncated: the OSC string overflowed its 4095-byte buffer (`VtParser::osc_overflow`, e.g. a long
+OSC 7 host under `cwd_permissive`), or the decoded path is `TERM_CWD_MAX` (1024) bytes or longer. Both copies used
+to keep the cut-off prefix, which could name a different directory. Titles are still truncated (display text).
+
 Not options (identical output, only faster): sane-win-term's insert-mode ASCII fast path and `scr_repeat` for REP
 (CSI b), which multi-acc-ade did as a `scr_print` loop.
 

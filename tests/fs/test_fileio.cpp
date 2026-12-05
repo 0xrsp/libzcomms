@@ -337,3 +337,69 @@ TEST(test_set_aside, "fs: an unreadable file is moved aside, never overwritten")
     CHECK(!file_set_aside(path, moved, sizeof(moved)) && !moved[0]);
     CHECK(count_siblings(path, ".bad-", true) == 1);
 }
+
+TEST(test_fs_mkdirs_deep, "fs: fs_mkdirs creates deeply nested folders without recursion") {
+    char dir[PATH_CAP], d[PATH_CAP], err[256];
+    test_temp_path8("mkdeep", dir, sizeof(dir));
+    str_copy(d, sizeof(d), dir);
+    // 400 levels: a recursive version with PATH_CAP + 4096-unit buffers per frame overflows a 1 MiB stack.
+    for (u32 i = 0; i < 400 && strlen(d) + 3 < sizeof(d); ++i) str_append(d, sizeof(d), "\\a");
+    CHECKF(fs_mkdirs(d, err, sizeof(err)), "%s", err);
+    wchar_t w[PATH_CAP + 16];
+    const DWORD a = fs_wide(d, w, ARRAY_COUNT(w)) ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+    CHECK(a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY));
+    CHECK(fs_mkdirs(d, err, sizeof(err)));
+    // An existing file in the middle is named in the error.
+    char f[PATH_CAP], sub[PATH_CAP];
+    path_join(f, sizeof(f), dir, "file");
+    CHECK(write_raw(f, "x", 1));
+    path_join(sub, sizeof(sub), f, "b\\c\\d");
+    err[0] = 0;
+    CHECK(!fs_mkdirs(sub, err, sizeof(err)) && strstr(err, "file: exists and is not a directory"));
+    CHECK(!fs_mkdirs("", err, sizeof(err)) && strstr(err, "invalid path"));
+}
+
+TEST(test_fs_path_bounds, "fs: path helpers never act on a cut or invalid path") {
+    char small[12] = "x";
+    path_dir_of(small, sizeof(small), "C:\\abc\\def\\x.ini");     // doesn't fit: no folder, not "C:\abc"
+    CHECK(!small[0]);
+    path_dir_of(small, sizeof(small), "C:\\a\\b.ini");
+    CHECK(!strcmp(small, "C:\\a"));
+    wchar_t w[300] = L"x";
+    CHECK(!fs_wide("C:\\\xFF" "x", w, 300) && w[0] == 0);     // invalid UTF-8
+    CHECK(!fs_wide("C:\\0123456789", w, 16) && w[0] == 0);
+}
+
+TEST(test_atomic_fallback_no_follow, "fs: the in-place fallback never writes through a link or into a hidden file") {
+    char dir[PATH_CAP], f[PATH_CAP], target[PATH_CAP], lnk[PATH_CAP], err[256];
+    test_temp_path8("nofollow", dir, sizeof(dir));
+    CHECK(dir_create_all(dir));
+    path_join(target, sizeof(target), dir, "target.txt");
+    path_join(lnk, sizeof(lnk), dir, "lnk.txt");
+    CHECK(write_raw(target, "target", 6));
+    wchar_t wlnk[PATH_CAP], wtarget[PATH_CAP];
+    CHECK(path_wide_long(lnk, wlnk, PATH_CAP) && path_wide_long(target, wtarget, PATH_CAP));
+    // A directory-type symlink to a file: the rename can't replace it; the fallback must not follow it.
+    if (CreateSymbolicLinkW(wlnk, wtarget, SYMBOLIC_LINK_FLAG_DIRECTORY | SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE)) {
+        file_write_atomic_ex(lnk, "evil", 4, ATOMIC_DEFAULT | ATOMIC_OVERWRITE_FALLBACK, err, sizeof(err));
+        CHECK(content_is(target, "target"));
+        if (!RemoveDirectoryW(wlnk)) DeleteFileW(wlnk);
+    } else if (g_verbose) {
+        printf("    (symlink part skipped: error %lu)\n", GetLastError());
+    }
+    // A hidden target held open without FILE_SHARE_DELETE: refused, as CREATE_ALWAYS + FILE_ATTRIBUTE_NORMAL did.
+    path_join(f, sizeof(f), dir, "hidden.txt");
+    CHECK(write_raw(f, "old", 3));
+    wchar_t w[PATH_CAP];
+    CHECK(path_wide_long(f, w, PATH_CAP) && SetFileAttributesW(w, FILE_ATTRIBUTE_HIDDEN));
+    HANDLE hold = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    CHECK(hold != INVALID_HANDLE_VALUE);
+    err[0] = 0;
+    CHECK(!file_write_atomic_ex(f, "new", 3, ATOMIC_DEFAULT | ATOMIC_OVERWRITE_FALLBACK, err, sizeof(err)) && err[0]);
+    CloseHandle(hold);
+    CHECK(content_is(f, "old"));
+    SetFileAttributesW(w, FILE_ATTRIBUTE_NORMAL);
+    CHECK(count_siblings(f, ".*.tmp", false) == 0);
+    file_delete(f);
+    file_delete(target);
+}

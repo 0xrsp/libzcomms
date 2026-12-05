@@ -185,10 +185,14 @@ bool shell_find_on_path(const char* name, char* out, u32 cap, bool* per_user) {
             if (!utf8_from_wide(out, cap, exe)) continue;
             ok = true;
             // Machine-wide when it lives in Program Files or the Windows directory; else (WindowsApps alias, scoop,
-            // a user PATH entry) per-user.
-            wchar_t pf[WPATH_MAX], win[WPATH_MAX];
-            const bool machine = (known_folder(PROGRAM_FILES, pf, WPATH_MAX) && is_under(exe, pf)) ||
-                                 (GetSystemWindowsDirectoryW(win, WPATH_MAX) && is_under(exe, win));
+            // a user PATH entry) per-user. Compared on the normalized path: a PATH entry such as
+            // "C:\Program Files\..\Users\me\bin" must not pass for Program Files.
+            wchar_t full[WPATH_MAX], pf[WPATH_MAX], win[WPATH_MAX];
+            const DWORD fn = GetFullPathNameW(exe, WPATH_MAX, full, nullptr);
+            const UINT wn = GetSystemWindowsDirectoryW(win, WPATH_MAX);
+            const bool machine = fn > 0 && fn < WPATH_MAX &&
+                                 ((known_folder(PROGRAM_FILES, pf, WPATH_MAX) && is_under(full, pf)) ||
+                                  (wn > 0 && wn < WPATH_MAX && is_under(full, win)));
             if (per_user) *per_user = !machine;
         }
     }

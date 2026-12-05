@@ -10,8 +10,12 @@ static constexpr u32 MAX_DEPTH = 64;
 
 void buf_append(Vec<char>* b, const char* s, u32 len) {
     if (len >= 0xFFFFFFFFu - b->count) return;
+    // s may point into b itself (re-appending part of the buffer): keep its offset across a reallocation.
+    const uintptr_t base = (uintptr_t)b->data, at = (uintptr_t)s;
+    const bool inside = b->data && at >= base && at < base + b->cap;
     if (!vec_reserve(b, b->count + len + 1)) return;
-    if (len) memcpy(b->data + b->count, s, len);
+    if (inside) s = b->data + (at - base);
+    if (len) memmove(b->data + b->count, s, len);
     b->count += len;
     b->data[b->count] = 0;
 }
@@ -158,9 +162,8 @@ static u32 parse_container(Parser* ps, u32 depth, bool object) {
     u32 prev = JSON_NONE;
     for (;;) {
         skip_ws(ps);
-        u32 key = JSON_NONE;
+        u32 key = JSON_NONE, klen = 0;
         if (object) {
-            u32 klen;
             if (ps->p >= ps->end || *ps->p != '"') { fail(ps, "expected a key"); return JSON_NONE; }
             if (!parse_string(ps, &key, &klen)) return JSON_NONE;
             skip_ws(ps);
@@ -171,6 +174,7 @@ static u32 parse_container(Parser* ps, u32 depth, bool object) {
         if (child == JSON_NONE) return JSON_NONE;
         JsonNode* nodes = ps->d->nodes.data;
         nodes[child].key = key;
+        nodes[child].klen = klen;
         if (prev == JSON_NONE) nodes[node].first = child;
         else nodes[prev].next = child;
         ++nodes[node].count;
@@ -269,8 +273,11 @@ void json_free(JsonDoc* d) {
 
 u32 json_get(const JsonDoc* d, u32 obj, const char* key) {
     if (obj >= d->nodes.count || d->nodes.data[obj].kind != JSON_OBJECT) return JSON_NONE;
-    for (u32 c = d->nodes.data[obj].first; c != JSON_NONE; c = d->nodes.data[c].next)
-        if (!strcmp(d->strs.data + d->nodes.data[c].key, key)) return c;
+    const size_t n = strlen(key);
+    for (u32 c = d->nodes.data[obj].first; c != JSON_NONE; c = d->nodes.data[c].next) {
+        const JsonNode& x = d->nodes.data[c];
+        if (x.klen == n && !memcmp(d->strs.data + x.key, key, n)) return c;
+    }
     return JSON_NONE;
 }
 
@@ -284,12 +291,24 @@ bool json_u64(const JsonDoc* d, u32 n, u64* out) {
     if (n >= d->nodes.count) return false;
     const JsonNode& x = d->nodes.data[n];
     if (x.kind != JSON_NUMBER && x.kind != JSON_STRING) return false;
+    // Parsed by hand: strtoull would accept blanks, a sign ("-1" -> 2^64 - 1) and clamp overflow to 2^64 - 1.
     const char* s = d->strs.data + x.str;
-    if (!*s || *s == '-') return false;
-    char* end = nullptr;
-    const bool hex = s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
-    const u64 v = _strtoui64(hex ? s + 2 : s, &end, hex ? 16 : 10);
-    if (!end || *end) return false;
+    const char* e = s + x.len;
+    const bool hex = x.len > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+    if (hex) s += 2;
+    if (s == e) return false;
+    u64 v = 0;
+    for (; s < e; ++s) {
+        const char c = *s;
+        u32 digit;
+        if (c >= '0' && c <= '9') digit = (u32)(c - '0');
+        else if (hex && c >= 'a' && c <= 'f') digit = (u32)(c - 'a' + 10);
+        else if (hex && c >= 'A' && c <= 'F') digit = (u32)(c - 'A' + 10);
+        else return false;
+        const u64 base = hex ? 16 : 10;
+        if (v > (~0ull - digit) / base) return false;
+        v = v * base + digit;
+    }
     *out = v;
     return true;
 }
@@ -313,6 +332,11 @@ static void before_value(JsonWriter* w) {
     if (w->depth && w->depth < ARRAY_COUNT(w->need_comma)) {
         if (w->need_comma[w->depth]) buf_append(w->out, ",", 1);
         w->need_comma[w->depth] = true;
+    } else if (w->depth) {
+        // Deeper than need_comma tracks: the first value follows the opening bracket, every later one needs a comma
+        // (without this, values ran together: [1,2] came out as [12]).
+        const char last = w->out->count ? w->out->data[w->out->count - 1] : 0;
+        if (last != '[' && last != '{') buf_append(w->out, ",", 1);
     }
 }
 

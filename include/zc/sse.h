@@ -24,6 +24,7 @@ struct SseParser {
     bool skip_lf;           // previous chunk ended with CR: a leading LF belongs to it
     bool started;           // first byte seen (BOM check)
     bool oversized;         // current event over the limit: discard until its blank line
+    bool skip_line;         // the current line was cut for size: its remaining bytes up to the line end are dropped
     u32 retry_ms;           // last retry: field (0 = none)
     u32 dropped;            // events dropped for size
 };

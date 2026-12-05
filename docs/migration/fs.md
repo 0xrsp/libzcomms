@@ -45,6 +45,29 @@ Hardening that applies to every app (no option: nothing depends on the old behav
 - Atomic writes use a random temp name `<path>.<16 hex>.tmp` created with `CREATE_NEW |
   FILE_FLAG_OPEN_REPARSE_POINT` (up to 16 attempts): a file, symlink or hard link planted at the temp name is never
   opened, truncated or followed. Only the name of a temp file left behind by a crash differs from before.
+- `fs_wide` refuses invalid UTF-8 too (and leaves `out` = "" on failure), like `path_wide_long`.
+- `path_dir_of` gives "" when the path doesn't fit in `cap` (before: the folder of the cut path, i.e. an ancestor).
+- `fs_mkdirs` is a loop instead of a recursion (each level used ~10 KB of stack: a path ~100 levels deep, e.g. from an
+  agent tool call, overflowed the stack). Same steps, same error texts.
+- `ATOMIC_OVERWRITE_FALLBACK` opens the target with `FILE_FLAG_OPEN_REPARSE_POINT` + `OPEN_ALWAYS` and truncates it
+  through the handle (before: `CREATE_ALWAYS`, which followed a symlink at the target — e.g. a directory-type link
+  to a file, which the rename can't replace — and overwrote the link's target). A symlink / junction / folder at the
+  target is refused with the rename's error; hidden / system files are refused as `CREATE_ALWAYS` +
+  `FILE_ATTRIBUTE_NORMAL` refused them. Regular files: same result.
+- pathsafe: `path_is_device_name` also ends the base name at ':' (`con:x`, `nul:` are devices; the callers in the
+  library already refused ':' in a component, so their results don't change). `path_opens_as_program` counts a
+  `{...}` extension (`x.txt.{3050F4D8-...}`: the shell runs it through that COM class) as a program.
+  `path_is_network_form` accepts `/` for either separator of `\??\` (`/??/C:/x`), so such paths are never probed.
+- filetrust (SWT): the broad principals that must not be able to write the file / folder now also include LOCAL,
+  CONSOLE LOGON, NETWORK, BATCH, REMOTE INTERACTIVE, Remote Desktop Users, Power Users, Local account (and
+  administrator), This / Other Organization, ALL APPLICATION PACKAGES, RESTRICTED and the domain / machine groups
+  Domain Users (the local "None" group), Domain Guests, Domain Computers (RID 513 / 514 / 515); conditional
+  (callback) and object allow ACEs are counted like plain ones (before: only `ACCESS_ALLOWED_ACE_TYPE`). The folder
+  checked is the part before the last `\` **or** `/` (before: last `\` only, so `C:\a\b/x.ini` checked `C:\a`). With
+  `FILETRUST_ZONE` a path whose file name contains ':' or ends in '.' / ' ' is refused ("the path is not a plain file
+  name"): the `Zone.Identifier` lookup on such a name missed the stream of the file actually opened. No option keeps
+  the old results: a portable ini writable by any of these groups, or named that way, is exactly what the check is for;
+  SWT's own paths (`<exe dir>\sane-term.ini`) are unaffected unless the folder really is writable by such a group.
 
 ## multi-acc-ade (ADE)
 

@@ -447,6 +447,16 @@ static bool launch_broker(HANDLE* out_pipe, HANDLE* out_process, char* err, u32 
             return false;
         }
     }
+    // The broker starts in the system directory, not in this process's current directory: the loader searches the
+    // current directory for DLLs before pty_broker_main runs (and can move away from it).
+    wchar_t sys[MAX_PATH];
+    const UINT sys_len = GetSystemDirectoryW(sys, MAX_PATH);
+    if (!sys_len || sys_len >= MAX_PATH) {
+        const DWORD e = sys_len ? (DWORD)ERROR_BUFFER_OVERFLOW : GetLastError();
+        pty_error_text("Could not start the elevated helper", e, err, cap);
+        free(exe);
+        return false;
+    }
     HANDLE pipe = create_pipe(name, err, cap);
     if (!pipe) {
         free(exe);
@@ -460,7 +470,7 @@ static bool launch_broker(HANDLE* out_pipe, HANDLE* out_process, char* err, u32 
         STARTUPINFOW si = { sizeof(si) };
         PROCESS_INFORMATION pi = {};
         if (cmd && swprintf(cmd, cmd_cap, L"\"%s\" %s", exe, params) > 0 &&
-            CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+            CreateProcessW(exe, cmd, nullptr, nullptr, FALSE, 0, nullptr, sys, &si, &pi)) {
             CloseHandle(pi.hThread);
             process = pi.hProcess;
         } else {
@@ -474,6 +484,7 @@ static bool launch_broker(HANDLE* out_pipe, HANDLE* out_process, char* err, u32 
         sei.lpVerb = L"runas";
         sei.lpFile = exe;
         sei.lpParameters = params;
+        sei.lpDirectory = sys;
         sei.nShow = SW_HIDE;
         // Own the UAC prompt by our window when it's in front, so the prompt doesn't open behind it.
         HWND fg = GetForegroundWindow();

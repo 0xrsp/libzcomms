@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <winhttp.h>
 #include <stdio.h>
+#include <string.h>
 
 bool http_header_get(const char* headers, const char* name, char* out, u32 cap) {
     if (cap) out[0] = 0;
@@ -30,6 +31,58 @@ bool http_header_get(const char* headers, const char* name, char* out, u32 cap) 
         while (*line == '\r' || *line == '\n') ++line;
     }
     return false;
+}
+
+static bool has_word(const char* s, u32 len, const char* word) {
+    const u32 n = (u32)strlen(word);
+    for (u32 i = 0; i + n <= len; ++i)
+        if (!_strnicmp(s + i, word, n)) return true;
+    return false;
+}
+
+bool http_header_is_credential(const char* name, u32 len) {
+    if (!name) return false;
+    static const char* const EXACT[] = { "Authorization", "Proxy-Authorization", "Cookie" };
+    for (const char* e : EXACT)
+        if (len == strlen(e) && !_strnicmp(name, e, len)) return true;
+    static const char* const WORDS[] = { "key", "token", "secret", "auth", "session", "password" };
+    for (const char* w : WORDS)
+        if (has_word(name, len, w)) return true;
+    return false;
+}
+
+void http_redact_secrets(char* text, const char* headers) {
+    if (!text || !headers) return;
+    for (const char* line = headers; *line;) {
+        const char* end = line;
+        while (*end && *end != '\r' && *end != '\n') ++end;
+        const char* colon = line;
+        while (colon < end && *colon != ':') ++colon;
+        if (colon < end && http_header_is_credential(line, (u32)(colon - line))) {
+            const char* v = colon + 1;
+            while (v < end && (*v == ' ' || *v == '\t')) ++v;
+            if (end - v > 7 && (!_strnicmp(v, "Bearer ", 7) || !_strnicmp(v, "Basic ", 6))) {
+                while (v < end && *v != ' ') ++v;
+                while (v < end && *v == ' ') ++v;
+            }
+            const char* ve = end;
+            while (ve > v && (ve[-1] == ' ' || ve[-1] == '\t')) --ve;
+            const u32 n = (u32)(ve - v);
+            if (n >= 8) {
+                for (char* hit = text; *hit;) {
+                    if (strncmp(hit, v, n) != 0) {
+                        ++hit;
+                        continue;
+                    }
+                    memcpy(hit, "***", 3);
+                    memmove(hit + 3, hit + n, strlen(hit + n) + 1);
+                    hit += 3;
+                }
+            }
+        }
+        line = end;
+        while (*line == '\r' || *line == '\n') ++line;
+    }
 }
 
 namespace {

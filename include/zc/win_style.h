@@ -7,7 +7,7 @@
 
 // ---- colours / DWM -------------------------------------------------------------------------------------
 
-// RGB 0..1 → COLORREF (0x00BBGGRR), rounded.
+// RGB 0..1 → COLORREF (0x00BBGGRR), rounded; values outside 0..1 saturate, NaN is 0.
 u32 to_colorref(const f32 c[3]);
 // Title bar matching the app: DWMWA_USE_IMMERSIVE_DARK_MODE = dark, and when given, DWMWA_CAPTION_COLOR = caption,
 // DWMWA_TEXT_COLOR = text (Windows 11; ignored elsewhere). Null colours leave the system's (custom caption apps).
@@ -57,12 +57,14 @@ i32 win_ctrl_wheel_steps(u32 msg, uintptr_t wp);
 // ---- messages ------------------------------------------------------------------------------------------
 
 enum DpiChangeFlags : u32 {
-    DPI_TRUST_PARAMS = 1,       // use wp / lp as given (no sanity checks, no foreign-sender check) — pre-hardening
+    DPI_TRUST_PARAMS = 1,       // use wp / lp as given (no sanity checks, no foreign-sender check) — pre-hardening;
+                                // an lp that isn't readable memory is still never dereferenced (no move then)
 };
 // WM_DPICHANGED: moves / resizes the window and returns the new scale (dpi / 96). Hardened by default: a copy sent
 // from another thread or process is answered from the window's real DPI and rect, never from wp / lp; a DPI outside
 // 48..960 or a suggested rect that is empty, huge or on no monitor is replaced (current rect scaled by new / old;
-// a maximized window is left to Windows). The caller updates icons / style.
+// a maximized window is left to Windows). An lp that isn't readable memory (a forged post dispatched by a modal
+// loop) is never dereferenced. The caller updates icons / style.
 f32 win_dpi_changed(void* hwnd, uintptr_t wp, intptr_t lp, f32 old_scale, u32 flags = 0);
 // WM_SETTINGCHANGE with "ImmersiveColorSet": the light / dark app mode may have changed.
 bool win_is_theme_change(u32 msg, intptr_t lp);
@@ -72,7 +74,9 @@ bool win_suppress_keymenu(uintptr_t wp, intptr_t lp, bool keep_alt_space = true)
 // WM_GETMINMAXINFO: minimum track size min_w x min_h logical px × scale (0 = leave that axis).
 void win_min_track_size(intptr_t lp, i32 min_w, i32 min_h, f32 scale);
 // WM_DROPFILES: the dropped paths (UTF-8; paths that don't convert / exceed the internal buffer are skipped, at most
-// `max_files`) go to `cb` in one call; DragFinish is called. Returns the count delivered.
+// `max_files`) go to `cb` in one call; DragFinish is called. Returns the count delivered. Any process on the desktop
+// can post WM_DROPFILES: a handle that isn't a well-formed DROPFILES block (header, list ended inside the block) is
+// neither read nor freed (returns 0).
 u32 win_drop_files(uintptr_t hdrop, void (*cb)(void* user, const char* const* paths, u32 count), void* user,
                    u32 max_files = 64);
 // True for WM_DPICHANGED / other messages a loop should drop when they arrive *posted* (only the system sends

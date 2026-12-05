@@ -57,7 +57,7 @@ bool component_ok(const char* s, u32 n) {
 
 bool path_is_device_name(const char* s, u32 n) {
     u32 base = 0;
-    while (base < n && s[base] != '.') ++base;
+    while (base < n && s[base] != '.' && s[base] != ':') ++base;     // "nul.txt", "con:stream" (Win32 maps both)
     while (base && s[base - 1] == ' ') --base;
     if (span_ieq(s, base, "con") || span_ieq(s, base, "prn") || span_ieq(s, base, "aux") || span_ieq(s, base, "nul") ||
         span_ieq(s, base, "conin$") || span_ieq(s, base, "conout$"))
@@ -128,6 +128,8 @@ bool path_opens_as_program(const char* path) {
     };
     const char* ext = dot + 1;
     const u32 el = (u32)strlen(ext);
+    // "x.{CLSID}": the shell hands the file to that COM class (e.g. the HTML application host), whatever it contains.
+    if (strchr(ext, '{') || strchr(ext, '}')) return true;
     for (const char* r : k_runs)
         if (span_ieq(ext, el, r)) return true;
     wchar_t w[64];
@@ -240,7 +242,8 @@ bool path_check_posix(const char* in, char* out, u32 cap) {
 bool path_is_network_form(const char* p) {
     if (!p) return false;
     if (is_sep(p[0], false) && is_sep(p[1], false)) return true;
-    return p[0] == '\\' && p[1] == '?' && p[2] == '?' && p[3] == '\\';
+    // "\??\" (the NT object namespace: "\??\UNC\host\x", "\??\C:\x", devices), any separator mix.
+    return is_sep(p[0], false) && p[1] == '?' && p[2] == '?' && is_sep(p[3], false);
 }
 
 bool path_may_be_remote(const char* p) {

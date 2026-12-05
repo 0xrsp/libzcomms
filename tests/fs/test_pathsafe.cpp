@@ -188,3 +188,25 @@ TEST(test_path_network_form, "fs: pathcheck network forms are never probed") {
     CHECK(!path_dir_ok_nonblocking(checked));
     CHECK(!path_drive_is_local("relative"));
 }
+
+TEST(test_pathsafe_nt_prefix, "fs: pathsafe rejects \\??\\ NT-namespace paths, device streams and {CLSID} types") {
+    // "\??\" goes straight to the NT object namespace (UNC, drives, devices): never probed, never "safe".
+    const char* nt[] = { "\\??\\C:\\x", "\\??\\UNC\\zc-test.invalid\\s", "/?" "?/C:/x", "\\?" "?/UNC/zc-test.invalid/s", // split: "??/" is a trigraph
+                         "/??\\C:\\x" };
+    for (const char* p : nt) {
+        CHECKF(path_is_network_form(p), "network form %s", p);
+        CHECKF(path_may_be_remote(p), "remote %s", p);
+        CHECKF(path_dir_ok_nonblocking(p), "not probed %s", p);
+        CHECKF(!path_abs_safe(p), "abs refuses %s", p);
+        CHECKF(!path_rel_safe(p), "rel refuses %s", p);
+        CHECKF(local_bad(p), "local refuses %s", p);
+    }
+    CHECK(!path_is_network_form("\\?x\\y") && !path_is_network_form("??\\x"));
+    // Device names with a stream / colon suffix are still devices.
+    const char* dev[] = { "con:", "CON:x", "nul:stream", "com1:", "aux :x" };
+    for (const char* s : dev) CHECKF(path_is_device_name(s, (u32)strlen(s)), "device %s", s);
+    CHECK(!path_is_device_name("console:x", 9));
+    // "x.{CLSID}" runs through that COM class (e.g. the HTML application host).
+    CHECK(path_opens_as_program("C:\\r\\readme.txt.{3050F4D8-98B5-11CF-BB82-00AA00BDCE0B}"));
+    CHECK(path_opens_as_program("C:\\r\\a.{x}"));
+}

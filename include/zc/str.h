@@ -30,8 +30,8 @@ bool str_expand_env(char* out, u32 cap, const char* s);
 // True when `path8` names an existing directory / file.
 bool path_is_dir(const char* path8);
 bool path_is_file(const char* path8);
-// True when `path8` is (or may be) on another machine: "\\..." / "//..." (UNC, \\?\UNC\, device paths) or a drive
-// letter mapped to a network share. Probing such a path can block for seconds and sends credentials to the server.
+// True when `path8` is (or may be) on another machine: "\\..." / "//..." (UNC, \\?\UNC\, device paths), "\??\..."
+// (NT prefix) or a drive letter mapped to a network share. Probing such a path can block for seconds and sends credentials to the server.
 bool path_is_network(const char* path8);
 // True for "X:\..." / "X:/..." and "\\..." / "//..." (not "X:foo", "\foo" or relative names).
 bool path_is_absolute(const char* path8);

@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
+#include <shlobj.h>
 #include <crtdbg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,8 +14,15 @@
 
 // ---- colours / DWM -------------------------------------------------------------------------------------
 
+// 0..1 → 0..255; out-of-range values (colours from settings files) saturate, NaN is 0.
+static int color_channel(f32 v) {
+    if (!(v > 0.0f)) return 0;
+    if (v >= 1.0f) return 255;
+    return (int)(v * 255 + 0.5f);
+}
+
 u32 to_colorref(const f32 c[3]) {
-    return RGB((int)(c[0] * 255 + 0.5f), (int)(c[1] * 255 + 0.5f), (int)(c[2] * 255 + 0.5f));
+    return RGB(color_channel(c[0]), color_channel(c[1]), color_channel(c[2]));
 }
 
 void style_title_bar(void* hwnd, bool dark, const f32 caption_rgb[3], const f32 text_rgb[3]) {
@@ -135,11 +143,26 @@ i32 win_ctrl_wheel_steps(u32 msg, uintptr_t wp) {
 
 // ---- messages ------------------------------------------------------------------------------------------
 
+// WM_DPICHANGED's lp as a RECT when it points at readable memory of this process. The system's is always readable;
+// a copy posted by another process (dispatched by a modal loop the app's forged-post filter never sees: a menu,
+// a move / size loop, a dialog) carries any value.
+static const RECT* readable_rect(LPARAM lp) {
+    if (!lp || (lp & 3)) return nullptr;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (!VirtualQuery((const void*)lp, &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)))
+        return nullptr;
+    constexpr DWORD READABLE = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE |
+                               PAGE_EXECUTE_WRITECOPY;
+    if (!(mbi.Protect & READABLE)) return nullptr;
+    const uintptr_t end = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+    if ((uintptr_t)lp + sizeof(RECT) > end) return nullptr;
+    return (const RECT*)lp;
+}
+
 // WM_DPICHANGED's suggested rect when it looks sane (lp 0: not to be trusted), else the current rect scaled; null
 // when maximized (Windows places it).
 static const RECT* dpi_suggested_rect(HWND hwnd, LPARAM lp, f32 old_scale, f32 new_scale, RECT* own) {
-    if (lp) {
-        const RECT* r = (const RECT*)lp;
+    if (const RECT* r = readable_rect(lp)) {
         const LONG w = r->right - r->left, h = r->bottom - r->top;
         if (w > 0 && h > 0 && w < 65536 && h < 65536 && MonitorFromRect(r, MONITOR_DEFAULTTONULL)) return r;
     }
@@ -154,8 +177,8 @@ f32 win_dpi_changed(void* hwnd, uintptr_t wp, intptr_t lp, f32 old_scale, u32 fl
     const HWND h = (HWND)hwnd;
     if (flags & DPI_TRUST_PARAMS) {
         const f32 scale = HIWORD(wp) / 96.0f;
-        const RECT* r = (const RECT*)lp;
-        SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (const RECT* r = readable_rect(lp))
+            SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         return scale;
     }
     const bool foreign = (InSendMessageEx(nullptr) & ISMEX_SEND) != 0;
@@ -184,8 +207,39 @@ void win_min_track_size(intptr_t lp, i32 min_w, i32 min_h, f32 scale) {
     if (min_h > 0) mmi->ptMinTrackSize.y = (LONG)(min_h * scale);
 }
 
+// WM_DROPFILES can be posted by any process on the desktop, with a handle of its choosing or one it had the system
+// allocate here (WM_COPYGLOBALDATA) holding bytes of its choosing, and DragQueryFileW walks the block unchecked.
+// Checked first: a whole DROPFILES header, the file list inside the block and ended by an empty name.
+static bool drop_block_valid(HDROP drop) {
+    const SIZE_T size = GlobalSize((HGLOBAL)drop);
+    if (size < sizeof(DROPFILES) || size > 0x7FFFFFFF) return false;
+    const u8* p = (const u8*)GlobalLock((HGLOBAL)drop);
+    if (!p) return false;
+    DROPFILES df;
+    memcpy(&df, p, sizeof(df));
+    bool ok = false;
+    if (df.pFiles >= sizeof(DROPFILES) && df.pFiles < size) {
+        const size_t unit = df.fWide ? sizeof(wchar_t) : 1;
+        const size_t n = (size - df.pFiles) / unit;
+        bool name_start = true;
+        for (size_t i = 0; i < n && !ok; ++i) {
+            u16 c = 0;
+            memcpy(&c, p + df.pFiles + i * unit, unit);
+            if (!c) {
+                ok = name_start;        // an empty name ends the list
+                name_start = true;
+            } else {
+                name_start = false;
+            }
+        }
+    }
+    GlobalUnlock((HGLOBAL)drop);
+    return ok;
+}
+
 u32 win_drop_files(uintptr_t hdrop, void (*cb)(void* user, const char* const* paths, u32 count), void* user, u32 max_files) {
     const HDROP drop = (HDROP)hdrop;
+    if (!drop_block_valid(drop)) return 0;     // neither read nor freed: a forged handle may be another live block
     const UINT n = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
     // One heap block: max_files UTF-8 paths of up to PATH_CAP bytes each.
     constexpr u32 WIDE_CAP = PATH_CAP;

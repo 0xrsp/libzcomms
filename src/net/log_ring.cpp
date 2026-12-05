@@ -59,6 +59,7 @@ void log_ring_copy(LogRing* l, Vec<char>* out) {
 }
 
 void log_ring_last_line(LogRing* l, char* out, u32 cap) {
+    if (!out || !cap) return;
     out[0] = 0;
     Vec<char> log = {};
     log_ring_copy(l, &log);

@@ -9,6 +9,7 @@
 #include <winhttp.h>
 #include <atomic>
 #include <stdio.h>
+#include <string.h>
 
 namespace {
 
@@ -33,6 +34,12 @@ struct HttpCall {
     std::atomic<u64> deadline;      // GetTickCount64 when the watchdog is due
     char* body;
     u32 body_len, max_bytes, connect_ms, idle_ms;
+    // Redirects: credential headers never follow the request to another site (http_header_is_credential).
+    wchar_t* cred_names;            // "Name:" strings, each NUL-terminated, then an empty one (null = none)
+    wchar_t origin_host[256];
+    u16 origin_port;
+    bool origin_https;
+    std::atomic<bool> creds_dropped;    // a redirect to another site went out without them: the call fails
     HttpResult result;
     bool finished;                  // outcome decided; later notifications are ignored
     bool close_requested;
@@ -103,6 +110,7 @@ static void destroy(HttpCall* c) {
         SecureZeroMemory(c->body, c->body_len);
         free(c->body);
     }
+    free(c->cred_names);
     SecureZeroMemory(c->buf, sizeof(c->buf));
     DeleteCriticalSection(&c->cs);
     free(c);
@@ -186,6 +194,12 @@ static void query_data(HttpCall* c) {
 }
 
 static void on_headers(HttpCall* c) {
+    if (c->creds_dropped) {
+        fail(c, ERROR_WINHTTP_REDIRECT_FAILED, "redirect");
+        str_copy(c->result.error, sizeof(c->result.error),
+                 "redirected to another site: not followed with the request's credentials");
+        return;
+    }
     DWORD status = 0, size = sizeof(status);
     WinHttpQueryHeaders(c->request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                         &status, &size, WINHTTP_NO_HEADER_INDEX);
@@ -314,7 +328,29 @@ static void CALLBACK watchdog_cb(PTP_CALLBACK_INSTANCE, void* ctx, PTP_TIMER) {
     close_deferred(c, h);
 }
 
-static void CALLBACK status_cb(HINTERNET, DWORD_PTR ctx, DWORD code, void* info, DWORD info_len) {
+// The same site for credentials: the same host, and the same scheme + port or an upgrade from http to https.
+static bool same_site(const HttpCall* c, const wchar_t* url) {
+    URL_COMPONENTS uc = {};
+    uc.dwStructSize = sizeof(uc);
+    uc.dwHostNameLength = (DWORD)-1;
+    if (!url || !WinHttpCrackUrl(url, 0, 0, &uc) || uc.dwHostNameLength != wcslen(c->origin_host) ||
+        _wcsnicmp(uc.lpszHostName, c->origin_host, uc.dwHostNameLength) != 0)
+        return false;
+    const bool https = uc.nScheme == INTERNET_SCHEME_HTTPS;
+    return (https == c->origin_https && uc.nPort == c->origin_port) || (https && !c->origin_https);
+}
+
+// WinHTTP is about to follow a redirect and would resend the caller's headers as they are. To another site the
+// credential headers are removed first (an empty value with REPLACE deletes a header). Runs before the redirected
+// request is sent; no lock (WinHTTP may hold its own here): on_headers turns the flag into the call's failure.
+static void on_redirect(HttpCall* c, HINTERNET request, const wchar_t* url) {
+    if (!c->cred_names || same_site(c, url)) return;
+    for (const wchar_t* n = c->cred_names; *n; n += wcslen(n) + 1)
+        WinHttpAddRequestHeaders(request, n, (DWORD)-1L, WINHTTP_ADDREQ_FLAG_REPLACE);
+    c->creds_dropped = true;
+}
+
+static void CALLBACK status_cb(HINTERNET handle, DWORD_PTR ctx, DWORD code, void* info, DWORD info_len) {
     HttpCall* c = (HttpCall*)ctx;
     if (!c) return;
     Event e = { code, 0, 0, 0 };
@@ -339,6 +375,7 @@ static void CALLBACK status_cb(HINTERNET, DWORD_PTR ctx, DWORD code, void* info,
         // these, so no lock here: a stray re-arm after the call finished only makes the watchdog fire into a no-op.
         arm_watchdog(c, code == WINHTTP_CALLBACK_STATUS_REQUEST_SENT ? c->idle_ms : c->connect_ms + c->idle_ms);
         return;
+    case WINHTTP_CALLBACK_STATUS_REDIRECT: on_redirect(c, handle, (const wchar_t*)info); return;
     default: return;
     }
     EnterCriticalSection(&c->cs);
@@ -366,14 +403,53 @@ static void CALLBACK status_cb(HINTERNET, DWORD_PTR ctx, DWORD code, void* info,
 
 // ---- setup ----
 
+// localhost, ::1 or a 127.x.y.z address (not a name such as "127.example.com").
 static bool is_loopback(const wchar_t* host) {
-    return !_wcsicmp(host, L"localhost") || !wcsncmp(host, L"127.", 4) || !wcscmp(host, L"[::1]") || !wcscmp(host, L"::1");
+    if (!_wcsicmp(host, L"localhost") || !wcscmp(host, L"[::1]") || !wcscmp(host, L"::1")) return true;
+    if (wcsncmp(host, L"127.", 4) != 0) return false;
+    for (const wchar_t* p = host + 4; *p; ++p)
+        if ((*p < L'0' || *p > L'9') && *p != L'.') return false;
+    return true;
+}
+
+// The names (with their ':') of the credential headers in a "Name: value\r\n" block, as consecutive NUL-terminated
+// wide strings ended by an empty one (malloc'ed); null when there are none.
+static wchar_t* credential_names(const char* headers) {
+    if (!headers) return nullptr;
+    const u32 cap = (u32)strlen(headers) + 2;
+    wchar_t* out = nullptr;
+    u32 n = 0;
+    for (const char* line = headers; *line;) {
+        const char* end = line;
+        while (*end && *end != '\r' && *end != '\n') ++end;
+        const char* colon = line;
+        while (colon < end && *colon != ':') ++colon;
+        const u32 len = (u32)(colon - line);
+        if (colon < end && len && http_header_is_credential(line, len)) {
+            if (!out && !(out = (wchar_t*)calloc(cap, sizeof(wchar_t)))) return nullptr;
+            for (u32 i = 0; i <= len; ++i) out[n++] = (wchar_t)(u8)line[i];
+            out[n++] = 0;
+        }
+        line = end;
+        while (*line == '\r' || *line == '\n') ++line;
+    }
+    return out;
+}
+
+// A URL with a control character (CR / LF could split the request line) or a method that isn't an HTTP token.
+static bool request_line_ok(const char* url, const char* method) {
+    for (const char* p = url; *p; ++p)
+        if ((u8)*p < 0x20 || (u8)*p == 0x7F) return false;
+    if (!*method) return false;
+    for (const char* p = method; *p; ++p)
+        if ((u8)*p <= 0x20 || (u8)*p >= 0x7F || strchr("()<>@,;:\\\"/[]?={}", *p)) return false;
+    return true;
 }
 
 static void setup(HttpCall* c, const HttpRequest* r) {
     HINTERNET s = session();
     if (!s) return fail(c, GetLastError(), "session");
-    if (!r->url) return fail(c, ERROR_WINHTTP_INVALID_URL, "url");
+    if (!r->url || !request_line_ok(r->url, r->method ? r->method : "GET")) return fail(c, ERROR_WINHTTP_INVALID_URL, "url");
     wchar_t* url = wide_dup(r->url);
     wchar_t* method = wide_dup(r->method ? r->method : "GET");
     wchar_t* headers = r->headers && r->headers[0] ? wide_dup(r->headers) : nullptr;
@@ -392,6 +468,10 @@ static void setup(HttpCall* c, const HttpRequest* r) {
     } else {
         memcpy(host, uc.lpszHostName, uc.dwHostNameLength * sizeof(wchar_t));
         host[uc.dwHostNameLength] = 0;
+        memcpy(c->origin_host, host, sizeof(host));
+        c->origin_port = uc.nPort;
+        c->origin_https = uc.nScheme == INTERNET_SCHEME_HTTPS;
+        c->cred_names = credential_names(r->headers);
         // Path + query run together in the source string; cut off any fragment.
         wchar_t* path = uc.dwUrlPathLength ? uc.lpszUrlPath : (uc.dwExtraInfoLength ? uc.lpszExtraInfo : nullptr);
         if (path) {
@@ -410,7 +490,8 @@ static void setup(HttpCall* c, const HttpRequest* r) {
             WinHttpSetOption(c->request, WINHTTP_OPTION_CONTEXT_VALUE, &ctx, sizeof(ctx));
             if (WinHttpSetStatusCallback(c->request, status_cb,
                                          WINHTTP_CALLBACK_FLAG_ALL_COMPLETIONS | WINHTTP_CALLBACK_FLAG_HANDLES |
-                                             WINHTTP_CALLBACK_FLAG_CONNECT_TO_SERVER | WINHTTP_CALLBACK_FLAG_SEND_REQUEST,
+                                             WINHTTP_CALLBACK_FLAG_CONNECT_TO_SERVER | WINHTTP_CALLBACK_FLAG_SEND_REQUEST |
+                                             WINHTTP_CALLBACK_FLAG_REDIRECT,
                                          0) ==
                 WINHTTP_INVALID_STATUS_CALLBACK) {
                 fail(c, GetLastError(), "request");

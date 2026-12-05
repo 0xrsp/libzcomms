@@ -39,7 +39,7 @@ void lines_feed(LineSplitter* l, const char* bytes, u32 len, LineFn fn, void* us
             if (l->line.count + (u64)n > max) {
                 l->overflow = true;
                 if (l->flags & LINES_TRUNCATE_LONG) {
-                    n = max - l->line.count;    // keep the head
+                    n = l->line.count < max ? max - l->line.count : 0;    // keep the head (max may shrink mid-line)
                 } else {
                     n = 0;
                     l->line.count = 0;

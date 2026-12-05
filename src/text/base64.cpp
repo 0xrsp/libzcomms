@@ -115,7 +115,7 @@ bool base64_decode_append(Vec<u8>* out, const char* s, u32 len, u32 flags) {
 
 void base64_encode(const void* data, u32 len, Vec<char>* out) {
     out->count = 0;
-    base64_encode_append(out, data, len, 0);
+    if (!base64_encode_append(out, data, len, 0) && out->cap) out->data[0] = 0;     // old contents must not show
 }
 
 u32 base64url_encode(char* out, u32 cap, const void* data, u32 n) {
