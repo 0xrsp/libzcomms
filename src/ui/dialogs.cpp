@@ -10,6 +10,7 @@
 
 namespace {
 constexpr u32 FILTER_MAX = 16;
+constexpr u32 FILTER_SPEC_MAX = 2048;   // UTF-16 units of one pattern list ("All supported files" lists run long)
 constexpr u32 RESULT_CAP = 32768;       // UTF-16 units; PICK_FILES: paths joined by '\n'
 
 // Everything a dialog needs, as UTF-16 copies (the async form outlives the caller's strings).
@@ -21,7 +22,7 @@ struct PickSpec {
     wchar_t file_name[512];
     wchar_t ext[32];
     wchar_t filter_name[FILTER_MAX][96];
-    wchar_t filter_spec[FILTER_MAX][256];
+    wchar_t filter_spec[FILTER_MAX][FILTER_SPEC_MAX];
     u32 filter_count;
     bool all_files;
 };

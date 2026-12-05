@@ -195,6 +195,7 @@ constexpr u32 RELAY_MAX_LINE = 16u * 1024 * 1024;
 
 struct Relay {
     HANDLE in, out, prd, pwr;
+    bool out_sync;              // out is a file / console: plain writes (an OVERLAPPED would set a file offset)
     volatile LONG flushing;     // stdin ended, flush request sent: look for its answer
     volatile LONG out_broken;   // stdout or the pipe can't be written any more
     char flush_id[96];
@@ -202,6 +203,19 @@ struct Relay {
 };
 
 }  // namespace
+
+// Writes to the relay's stdout. A pipe may be overlapped (pipe_write_all handles both kinds); a disk file or console
+// is synchronous, where an OVERLAPPED would make every WriteFile start at its Offset (0) and overwrite the last one.
+static bool out_write_all(const Relay* r, const char* p, u32 n, HANDLE wev) {
+    if (!r->out_sync) return pipe_write_all(r->out, p, n, wev);
+    while (n) {
+        DWORD put = 0;
+        if (!WriteFile(r->out, p, n, &put, nullptr) || !put) return false;
+        p += put;
+        n -= put;
+    }
+    return true;
+}
 
 // pipe -> stdout. Byte-exact; once flushing, complete lines are checked for the flush answer (not forwarded).
 static DWORD WINAPI pipe_to_out(void* arg) {
@@ -217,14 +231,14 @@ static DWORD WINAPI pipe_to_out(void* arg) {
         u32 i = 0;
         while (i < got && !done) {
             if (!InterlockedCompareExchange(&r->flushing, 0, 0)) {
-                if (!pipe_write_all(r->out, buf + i, got - i, wev)) done = true;
+                if (!out_write_all(r, buf + i, got - i, wev)) done = true;
                 at_start = buf[got - 1] == '\n';
                 break;
             }
             const char* nl = (const char*)memchr(buf + i, '\n', got - i);
             const u32 end = nl ? (u32)(nl - buf) + 1 : got;
             if (!at_start || pass) {        // the rest of a line that started before flushing / was too long
-                if (!pipe_write_all(r->out, buf + i, end - i, wev)) done = true;
+                if (!out_write_all(r, buf + i, end - i, wev)) done = true;
                 at_start = nl != nullptr;
                 pass = pass && !nl;
                 i = end;
@@ -232,7 +246,7 @@ static DWORD WINAPI pipe_to_out(void* arg) {
             }
             const u32 body_end = nl ? end - 1 : end;
             if (line.count + (body_end - i) > RELAY_MAX_LINE) {
-                if (line.count && !pipe_write_all(r->out, line.data, line.count, wev)) done = true;
+                if (line.count && !out_write_all(r, line.data, line.count, wev)) done = true;
                 line.count = 0;
                 pass = true;
                 continue;
@@ -248,14 +262,14 @@ static DWORD WINAPI pipe_to_out(void* arg) {
             if (flush_reply) {
                 done = true;
             } else {
-                if (line.count && !pipe_write_all(r->out, line.data, line.count, wev)) done = true;
-                if (!pipe_write_all(r->out, "\n", 1, wev)) done = true;
+                if (line.count && !out_write_all(r, line.data, line.count, wev)) done = true;
+                if (!out_write_all(r, "\n", 1, wev)) done = true;
             }
             line.count = 0;
             at_start = true;
         }
     }
-    if (!done && line.count) pipe_write_all(r->out, line.data, line.count, wev);    // pipe ended mid-line
+    if (!done && line.count) out_write_all(r, line.data, line.count, wev);    // pipe ended mid-line
     vec_free(&line);
     free(buf);
     if (ev) CloseHandle(ev);
@@ -303,6 +317,7 @@ int pipe_bridge_relay(void* in, void* out, void* pipe_rd, void* pipe_wr, const P
     Relay r = {};
     r.in = (HANDLE)in;
     r.out = (HANDLE)out;
+    r.out_sync = GetFileType(r.out) != FILE_TYPE_PIPE;
     r.prd = (HANDLE)pipe_rd;
     r.pwr = (HANDLE)pipe_wr;
     char hex[33];

@@ -385,5 +385,24 @@ TEST(test_pipe_io_timeout, "net: pipe_io timeout and pipe_bridge with a first li
     CloseHandle(in_r);
     CloseHandle(out_r);
     vec_free(&out);
+
+    // stdout redirected to a file (synchronous handle): every reply is appended, none overwrites the last.
+    wchar_t path[512];
+    test_temp_path(L"bridge-out.txt", path, ARRAY_COUNT(path));
+    HANDLE f = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(f != INVALID_HANDLE_VALUE);
+    CreatePipe(&in_r, &in_w, nullptr, 0);
+    CHECK(send_str(in_w, "one\ntwo\nthree\n"));
+    CloseHandle(in_w);
+    CHECK(pipe_bridge(in_r, f, name, PIPE_CONNECT_OWNER_USER_ONLY, nullptr, &o, err, sizeof(err), &code) == 0);
+    CloseHandle(f);
+    CloseHandle(in_r);
+    f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(f != INVALID_HANDLE_VALUE);
+    while (ReadFile(f, buf, sizeof(buf), &n, nullptr) && n) buf_append(&out, buf, n);
+    CloseHandle(f);
+    buf_append(&out, "", 1);
+    CHECKF(strstr(out.data, ":one\n") && strstr(out.data, ":two\n") && strstr(out.data, ":three\n"), "%s", out.data);
+    vec_free(&out);
     pipe_server_stop(s);
 }
