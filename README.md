@@ -1,45 +1,56 @@
 # libzcomms
 
-Shared C-style C++ for native Windows apps built with clang-cl, Win32 and Dear ImGui: the code that
-peregrine-decomp, multi-acc-ade (Overseer), lw-github-gui and sane-win-term each carried a copy of, merged into one
-reviewed, tested library. It is meant to be pulled into an app as a git submodule and statically linked.
+Shared C-style C++ base and Win32 / Dear ImGui library for native Windows apps built with `clang-cl`. Meant to be
+consumed as a git submodule and statically linked.
 
-- Plain structs + free functions, no exceptions / RTTI / STL containers, UTF-8 inside and UTF-16 only at Win32 calls.
-- Every byte from a child process, pipe, socket or file is treated as untrusted.
-- One static library per area, so an app links only what it uses.
+- Plain structs and free functions: no exceptions, RTTI or STL containers; UTF-8 internally, UTF-16 only at Win32
+  boundaries.
+- Defensive by default: bytes from child processes, pipes, sockets and files are treated as untrusted.
+- Modular: one static library per area so apps link only what they need.
 
 ## Areas
 
 | Target | Headers (`#include "zc/<name>.h"`) |
 |---|---|
-| `zc_core` | `types` `vec` `arena` `hashmap` (+`hash64`) `strpool` `sort` `timer` `json` (+`buf_append` / `buf_printf`) `str` (UTF-8 ⇄ UTF-16, bounded copies) `file` (mmap) `err` `rand` |
-| `zc_text` | `text` (UTF-8 decode / clean) `base64` `fnv` `ini` — pure, no `<windows.h>` |
-| `zc_fs` | `fileio` (read all, atomic write, mkdir -p, long paths) `pathsafe` `appdirs` (exe dir, known folders, portable ini) `filetrust` |
-| `zc_os` | `proc` (child processes, capture, jobs, safe exe search) `shellopen` `crypto` (BCrypt hash / HMAC / AES) `jobs` (thread pool) `crash` (crash reporter + minidump) `harden` (process mitigations) |
-| `zc_net` | `pipe` (current-user named pipes, bridge) `lines` `jsonrpc` `mcp_server` `mcp_result` `log_ring` `http` (WinHTTP, streaming) `sse` `url` |
-| `zc_ui` | `app` (optional all-in-one shell) `gfx` `win_style` `placement` `wake` `capture` `clipboard` `dialogs` `fonts` `colors` `chord` |
+| `zc_core` | `types`, `vec`, `arena`, `hashmap` (`+hash64`), `strpool`, `sort`, `timer`, `json` (`+buf_append`/`buf_printf`), `str` (UTF-8 <-> UTF-16, bounded copies), `file` (mmap), `err`, `rand` |
+| `zc_text` | `text` (UTF-8 decode/clean), `base64`, `fnv`, `ini` — pure, no `<windows.h>` |
+| `zc_fs` | `fileio` (read all, atomic write, `mkdir -p`, long paths), `pathsafe`, `appdirs` (exe dir, known folders, portable ini), `filetrust` |
+| `zc_os` | `proc` (child processes, capture, jobs, safe exe search), `shellopen`, `crypto` (BCrypt hash/HMAC/AES), `jobs` (thread pool), `crash` (crash reporter + minidump), `harden` (process mitigations) |
+| `zc_net` | `pipe` (current-user named pipes, bridge), `lines`, `jsonrpc`, `mcp_server`, `mcp_result`, `log_ring`, `http` (WinHTTP, streaming), `sse`, `url` |
+| `zc_ui` | `app` (optional all-in-one shell), `gfx`, `win_style`, `placement`, `wake`, `capture`, `clipboard`, `dialogs`, `fonts`, `colors`, `chord` |
 | `zc_test` (+ `zc_test_main`) | `test` — `TEST` / `CHECK` harness and runner |
 
-`zcomms` links every non-UI area.
+The `zcomms` interface target links all non-UI areas (`zc_core`, `zc_text`, `zc_fs`, `zc_os`, `zc_net`).
 
-## Using it
+## Usage
+
+Add as a git submodule:
 
 ```sh
-git submodule add https://github.com/<owner>/libzcomms third_party/libzcomms
+git submodule add https://github.com/0xrsp/libzcomms third_party/libzcomms
 ```
 
 ```cmake
-# Define your own `imgui` target first if you have one (its defines win); otherwise the vendored
-# Dear ImGui 1.93.1-docking is built (IMGUI_USE_WCHAR32 per ZCOMMS_IMGUI_WCHAR32).
+# Define your own `imgui` target first to override it; otherwise the vendored
+# Dear ImGui 1.93.1-docking is built (IMGUI_USE_WCHAR32 controlled by ZCOMMS_IMGUI_WCHAR32).
 add_subdirectory(third_party/libzcomms EXCLUDE_FROM_ALL)
 target_link_libraries(app PRIVATE zcomms zc_ui)
 ```
 
-Requirements match the apps: clang-cl + lld, C++20, static CRT (`/MT`, `/MTd`), `/EHs-c- /GR-`, x86-64-v2.
-Options: `ZCOMMS_UI` (default ON), `ZCOMMS_CFG` (`/guard:cf`, default ON), `ZCOMMS_IMGUI_WCHAR32` (default ON),
-`ZCOMMS_TESTS` (default: only when top-level).
+### Build requirements and options
 
-A new GUI app is a few lines (see [examples/hello.cpp](examples/hello.cpp)):
+Targets Windows x64 (`clang-cl` + `lld-link`, C++20, static CRT `/MT` / `/MTd`, `/EHs-c- /GR-`, `x86-64-v2`).
+
+| Option | Default | Description |
+|---|---|---|
+| `ZCOMMS_UI` | `ON` | Build `zc_ui` (Win32 + D3D11 + Dear ImGui) |
+| `ZCOMMS_CFG` | `ON` | Compile with Control Flow Guard (`/guard:cf`) |
+| `ZCOMMS_IMGUI_WCHAR32` | `ON` | Enable `IMGUI_USE_WCHAR32` on the vendored ImGui target |
+| `ZCOMMS_TESTS` | top-level only | Build test executables and example app |
+
+### Minimal GUI app
+
+A complete GUI window takes only a few lines (see [examples/hello.cpp](examples/hello.cpp)):
 
 ```cpp
 #include "zc/app.h"
@@ -56,38 +67,42 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 }
 ```
 
-Every piece of the shell (`gfx`, `placement`, `wake`, `capture`, ...) is also usable on its own by apps that keep
-their own main loop.
+Every part of `zc_ui` (`gfx`, `placement`, `wake`, `capture`, ...) can also be used standalone in apps with their own
+main loop.
 
-## Building and testing
+## Build and test
 
-```sh
+Requires Windows x64, [LLVM](https://github.com/llvm/llvm-project/releases) (`clang-cl`, `lld-link` on `PATH`),
+CMake >= 3.29, Ninja, and MSVC headers/libraries + Windows SDK.
+
+```
 cmake --preset release
 cmake --build --preset release -- -j 6
-build/release/zcomms-tests.exe [filter...] [-v] [-l] [-k]     # or zc-<area>-tests.exe
-build/release/zc-example-hello.exe
+build\release\zcomms-tests.exe [filter...] [-v] [-l] [-k]     # or zc-<area>-tests.exe
+build\release\zc-example-hello.exe
 ```
 
-Both presets build warning-free at `/W4`. Tests use loopback / named pipes only, write only under their temp folder
-and never start an elevated process.
+Both `debug` and `release` presets build warning-free at `/W4`. Tests use loopback sockets and named pipes only, write
+only under their temp directory, and never spawn elevated processes.
 
-Fuzz tests (labels `fuzz: ...`, helpers in `tests/fuzz.h`) run with every test run on a small, deterministic
-budget. For a longer soak, raise the iteration multiplier and vary the seed:
+Fuzz tests (`fuzz: ...`, helpers in `tests/fuzz.h`) run on a small deterministic budget by default. For a longer soak,
+set `ZC_FUZZ_ITERS` and `ZC_FUZZ_SEED`:
 
-```sh
-ZC_FUZZ_ITERS=100 ZC_FUZZ_SEED=0x1234 build/release/zcomms-tests.exe fuzz
+```powershell
+$env:ZC_FUZZ_ITERS=100; $env:ZC_FUZZ_SEED="0x1234"; build\release\zcomms-tests.exe fuzz
 ```
 
-A failing fuzz check prints the seed, iteration and input so it can be replayed or turned into a regression test.
+Failing fuzz checks print the seed, iteration and input for replay or regression tests.
 
-## Migrating an app
+## Migration notes
 
-Names match what the apps already use (`arena_init`, `Vec`, `json_parse`, `proc_run`, ...), so a
-migration is: delete the app's copy, include `zc/x.h` instead of `core/x.h`, apply the listed settings. Every
-behaviour difference between the apps' copies is either an option (the default is the newest, most hardened
-version) or listed explicitly: [docs/MIGRATION.md](docs/MIGRATION.md), with one doc per area in
-[docs/migration/](docs/migration).
+Notes on migrating existing apps (Overseer, Peregrine, Sandcat, sane-win-term) onto `libzcomms` live in
+[docs/MIGRATION.md](docs/MIGRATION.md) and [docs/migration/](docs/migration).
 
-## Third party
+## License
 
-- [Dear ImGui](https://github.com/ocornut/imgui) 1.93.1-docking, MIT — `third_party/imgui` (used only by `zc_ui`).
+MIT. See [LICENSE](LICENSE).
+
+Third-party code:
+
+- [Dear ImGui](https://github.com/ocornut/imgui) 1.93.1-docking (MIT) in `third_party/imgui` (used only by `zc_ui`).
