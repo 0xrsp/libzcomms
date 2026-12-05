@@ -1,10 +1,28 @@
 #include "zc/hashmap.h"
+#include <windows.h>
 #include <stdlib.h>
 #include <string.h>
 
+static u64 mix64(u64 x) {
+    x ^= x >> 30;
+    x *= 0xBF58476D1CE4E5B9ull;
+    x ^= x >> 27;
+    x *= 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+
+// Per-process slot seed: keys are often hashes of names / shas a hostile repository chooses, and with a fixed slot
+// function they could be precomputed to pile into one probe run (quadratic inserts). Not a secret, just unknown
+// to whoever prepared the data offline.
+static u64 make_seed() {
+    LARGE_INTEGER t = {};
+    QueryPerformanceCounter(&t);
+    u64 local = 0;
+    return mix64((u64)t.QuadPart ^ ((u64)GetCurrentProcessId() << 32) ^ (u64)(uintptr_t)&local ^ GetTickCount64());
+}
 static u32 slot_of(u64 key, u32 cap) {
-    u64 h = key * 0x9E3779B97F4A7C15ull;
-    return (u32)(h >> 32) & (cap - 1);
+    static const u64 seed = make_seed();    // function-local: also right for maps used by static initializers
+    return (u32)(mix64(key ^ seed) >> 32) & (cap - 1);
 }
 
 static bool grow(HashMap* m) {
