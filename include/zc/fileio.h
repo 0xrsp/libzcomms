@@ -46,12 +46,15 @@ enum AtomicWriteFlags : u32 {
                                             // a symlink / junction at the target, nor a hidden / system file
     ATOMIC_NO_NORMALIZE       = 1u << 5,    // convert the paths with fs_wide (always "\\?\", no Win32 normalization:
                                             // "a." or "con" are literal names); the path must be absolute and normalized
+    ATOMIC_NO_RETRY           = 1u << 6,    // fail at once when the target is held (access denied / sharing or lock
+                                            // violation on the rename) instead of retrying for about 0.5 s
 };
 constexpr u32 ATOMIC_DEFAULT = ATOMIC_CREATE_DIRS | ATOMIC_FLUSH | ATOMIC_WRITE_THROUGH;
 
 // Writes `data` to a new temp file next to the target, "<path>.<16 random hex>.tmp", created with CREATE_NEW and
 // FILE_FLAG_OPEN_REPARSE_POINT (never opens, truncates or follows anything planted there), then renames it over
-// the target (MoveFileExW REPLACE_EXISTING). On failure the temp file is removed and the old file is untouched
+// the target (MoveFileExW REPLACE_EXISTING; a target held for a moment, e.g. by a virus scanner, is waited for unless
+// ATOMIC_NO_RETRY). On failure the temp file is removed and the old file is untouched
 // (except with ATOMIC_OVERWRITE_FALLBACK). `err` (may be null) gets "<path>: <reason>".
 bool file_write_atomic_ex(const char* path8, const void* data, u64 len, u32 flags, char* err, u32 cap);
 // multi-acc-ade file_io.h: file_write_atomic_ex(ATOMIC_DEFAULT) without an error message.
