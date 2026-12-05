@@ -1,3 +1,6 @@
+# Kept only for simpbuildcpp's bootstrap CMake build; libzcomms itself builds and is consumed via simpbuild
+# (see simpbuild.sb, libzcomms.sb, libzcomms_ui.sb, libzcomms_imgui.sb).
+
 cmake_minimum_required(VERSION 3.29)
 project(libzcomms LANGUAGES C CXX)
 
@@ -9,7 +12,7 @@ project(libzcomms LANGUAGES C CXX)
 # it uses. Headers: include/zc/*.h, included as "zc/<name>.h".
 
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
-    message(FATAL_ERROR "libzcomms builds with clang-cl (see CMakePresets.json)")
+    message(FATAL_ERROR "libzcomms builds with clang-cl")
 endif()
 
 set(CMAKE_C_STANDARD 11)

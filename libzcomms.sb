@@ -1,0 +1,76 @@
+# Reusable core (non-UI) library manifest for consumers:
+#     import third_party/libzcomms/libzcomms.sb
+# All targets are marked `manual` so consumers only build the areas they `use`.
+# Set `set zc_cfg` empty in the importing manifest to disable Control Flow Guard (/guard:cf).
+
+set zc_cfg /guard:cf
+
+flags zc_flags
+    cflags /EHs-c- /GR- /clang:-march=x86-64-v2 /clang:-mtune=generic /utf-8 /Zc:__cplusplus $(zc_cfg)
+    defines _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
+
+flags zc_warnings
+    cflags /W4 -Wno-missing-field-initializers -Wno-unused-parameter
+
+set zc_pch <windows.h> <string.h> <stdlib.h> <stdio.h>
+
+lib zc_core
+    src src/core/*.cpp src/core/*.c
+    public include include
+    include src/core
+    public syslibs kernel32 bcrypt
+    use zc_flags zc_warnings
+    pch $(zc_pch)
+    manual
+
+lib zc_text
+    src src/text/*.cpp src/text/*.c
+    public include include
+    include src/text
+    public use zc_core
+    use zc_flags zc_warnings
+    manual
+
+lib zc_fs
+    src src/fs/*.cpp src/fs/*.c
+    public include include
+    include src/fs
+    public use zc_text zc_core
+    public syslibs advapi32 shell32 ole32 shlwapi
+    use zc_flags zc_warnings
+    manual
+
+lib zc_os
+    src src/os/*.cpp src/os/*.c
+    public include include
+    include src/os
+    public use zc_core
+    public syslibs advapi32 shell32 ole32 bcrypt dbghelp
+    use zc_flags zc_warnings
+    pch $(zc_pch)
+    manual
+
+lib zc_net
+    src src/net/*.cpp src/net/*.c
+    public include include
+    include src/net
+    public use zc_core
+    public syslibs winhttp ws2_32 bcrypt crypt32 advapi32
+    use zc_flags zc_warnings
+    pch $(zc_pch)
+    manual
+
+lib zc_test
+    src src/test/test.cpp
+    public use zc_core
+    use zc_flags zc_warnings
+    manual
+
+lib zc_test_main
+    src src/test/test_main.cpp
+    public use zc_test
+    use zc_flags
+    manual
+
+flags zcomms
+    use zc_core zc_text zc_fs zc_os zc_net

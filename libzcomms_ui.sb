@@ -1,0 +1,15 @@
+# Reusable UI library manifest for GUI consumers:
+#     import third_party/libzcomms/libzcomms_ui.sb
+# Requires an `imgui` target (define your own, or also import third_party/libzcomms/libzcomms_imgui.sb).
+
+import libzcomms.sb
+
+lib zc_ui
+    src src/ui/*.cpp src/ui/*.c
+    public include include
+    include src/ui
+    public use zc_core imgui
+    public syslibs d3d11 dxgi dwmapi windowscodecs comdlg32 shell32 ole32 uuid
+    use zc_flags zc_warnings
+    pch $(zc_pch) imgui.h
+    manual

@@ -20,7 +20,7 @@ consumed as a git submodule and statically linked.
 | `zc_ui` | `app` (optional all-in-one shell), `gfx`, `win_style`, `placement`, `wake`, `capture`, `clipboard`, `dialogs`, `fonts`, `colors`, `chord` |
 | `zc_test` (+ `zc_test_main`) | `test` — `TEST` / `CHECK` harness and runner |
 
-The `zcomms` interface target links all non-UI areas (`zc_core`, `zc_text`, `zc_fs`, `zc_os`, `zc_net`).
+The `zcomms` flag set links all non-UI areas (`zc_core`, `zc_text`, `zc_fs`, `zc_os`, `zc_net`).
 
 ## Usage
 
@@ -30,23 +30,39 @@ Add as a git submodule:
 git submodule add https://github.com/0xrsp/libzcomms third_party/libzcomms
 ```
 
-```cmake
-# Define your own `imgui` target first to override it; otherwise the vendored
-# Dear ImGui 1.93.1-docking is built (IMGUI_USE_WCHAR32 controlled by ZCOMMS_IMGUI_WCHAR32).
-add_subdirectory(third_party/libzcomms EXCLUDE_FROM_ALL)
-target_link_libraries(app PRIVATE zcomms zc_ui)
+Import the reusable `simpbuild` manifests from your `simpbuild.sb` (all library targets are marked `manual`, so only
+the areas you `use` are built):
+
+```
+# Non-GUI consumer:
+import third_party/libzcomms/libzcomms.sb
+
+exe app
+    src src/*.cpp
+    use zcomms
+```
+
+```
+# GUI consumer with its own `imgui` target (define `imgui` first, or also import
+# third_party/libzcomms/libzcomms_imgui.sb to use the vendored Dear ImGui 1.93.1-docking):
+import third_party/libzcomms/libzcomms_ui.sb
+
+exe gui windows
+    src src/*.cpp
+    use zcomms zc_ui
 ```
 
 ### Build requirements and options
 
 Targets Windows x64 (`clang-cl` + `lld-link`, C++20, static CRT `/MT` / `/MTd`, `/EHs-c- /GR-`, `x86-64-v2`).
 
-| Option | Default | Description |
+| Variable | Default | Description |
 |---|---|---|
-| `ZCOMMS_UI` | `ON` | Build `zc_ui` (Win32 + D3D11 + Dear ImGui) |
-| `ZCOMMS_CFG` | `ON` | Compile with Control Flow Guard (`/guard:cf`) |
-| `ZCOMMS_IMGUI_WCHAR32` | `ON` | Enable `IMGUI_USE_WCHAR32` on the vendored ImGui target |
-| `ZCOMMS_TESTS` | top-level only | Build test executables and example app |
+| `zc_cfg` | `/guard:cf` | Control Flow Guard flag; write `set zc_cfg` empty after importing to disable |
+| `zc_imgui_wchar32` | `IMGUI_USE_WCHAR32` | Define on vendored `imgui` (`libzcomms_imgui.sb`); write `set zc_imgui_wchar32` empty to disable |
+
+`CMakeLists.txt` is kept only for `simpbuildcpp`'s bootstrap CMake build; `libzcomms` itself builds and is consumed
+via `simpbuild`.
 
 ### Minimal GUI app
 
@@ -73,23 +89,22 @@ main loop.
 ## Build and test
 
 Requires Windows x64, [LLVM](https://github.com/llvm/llvm-project/releases) (`clang-cl`, `lld-link` on `PATH`),
-CMake >= 3.29, Ninja, and MSVC headers/libraries + Windows SDK.
+`simpbuild` on `PATH`, and MSVC headers/libraries + Windows SDK.
 
 ```
-cmake --preset release
-cmake --build --preset release -- -j 6
-build\release\zcomms-tests.exe [filter...] [-v] [-l] [-k]     # or zc-<area>-tests.exe
-build\release\zc-example-hello.exe
+simpbuild build -c release                                      # or `simpbuild build` for debug
+build\sb-release\zcomms-tests.exe [filter...] [-v] [-l] [-k]    # or zc-<area>-tests.exe
+build\sb-release\zc-example-hello.exe
 ```
 
-Both `debug` and `release` presets build warning-free at `/W4`. Tests use loopback sockets and named pipes only, write
-only under their temp directory, and never spawn elevated processes.
+Both debug (`build\sb-debug\`) and release (`build\sb-release\`) builds are warning-free at `/W4`. Tests use loopback
+sockets and named pipes only, write only under their temp directory, and never spawn elevated processes.
 
 Fuzz tests (`fuzz: ...`, helpers in `tests/fuzz.h`) run on a small deterministic budget by default. For a longer soak,
 set `ZC_FUZZ_ITERS` and `ZC_FUZZ_SEED`:
 
 ```powershell
-$env:ZC_FUZZ_ITERS=100; $env:ZC_FUZZ_SEED="0x1234"; build\release\zcomms-tests.exe fuzz
+$env:ZC_FUZZ_ITERS=100; $env:ZC_FUZZ_SEED="0x1234"; build\sb-release\zcomms-tests.exe fuzz
 ```
 
 Failing fuzz checks print the seed, iteration and input for replay or regression tests.

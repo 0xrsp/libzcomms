@@ -2,8 +2,10 @@
 
 Shared C-style C++ library for the Win32 / Dear ImGui apps (`K:\source\peregrine-decomp`, `K:\source\multi-acc-ade`,
 `K:\source\lw-github-gui`, `K:\source\sane-win-term`) and future ones. Public on GitHub; apps add it as a git
-submodule, `add_subdirectory` it and link the static libraries. Only general code lives here: nothing that knows
-about one app. Per-app migration notes: [docs/MIGRATION.md](docs/MIGRATION.md) and `docs/migration/<area>.md`.
+submodule, `import` its `simpbuild` manifests (`libzcomms.sb` for non-GUI, `libzcomms_ui.sb` for GUI with host's
+`imgui` defined first, or also `libzcomms_imgui.sb` for vendored ImGui; `set zc_cfg` empty to disable `/guard:cf`),
+and `use` the static libraries. Only general code lives here: nothing that knows about one app. Per-app migration
+notes: [docs/MIGRATION.md](docs/MIGRATION.md) and `docs/migration/<area>.md`.
 
 ## Git
 
@@ -14,7 +16,7 @@ about one app. Per-app migration notes: [docs/MIGRATION.md](docs/MIGRATION.md) a
 ## Layout
 
 - `include/zc/<name>.h` public headers, included as `"zc/<name>.h"`. Header names are unique across areas.
-- `src/<area>/*.cpp` (+ private `*.h`) → static library `zc_<area>` (CMake globs: no list to edit).
+- `src/<area>/*.cpp` (+ private `*.h`) → static library `zc_<area>` (`simpbuild` globs: no list to edit).
 - `tests/<area>/*.cpp` → `zc-<area>-tests.exe`; all of them → `zcomms-tests.exe`. Harness: `zc/test.h`; fuzz
   helpers: `tests/fuzz.h` (labels `fuzz: ...`, budget via `ZC_FUZZ_ITERS` / `ZC_FUZZ_SEED`).
 - `examples/*.cpp` → `zc-example-<name>.exe` (zc_ui smoke apps).
@@ -61,8 +63,10 @@ about one app. Per-app migration notes: [docs/MIGRATION.md](docs/MIGRATION.md) a
 
 ## Build
 
-- CMake + Ninja + clang-cl + lld (no vcvars): `cmake --preset release`, `cmake --build --preset release -- -j 6`
-  (or `debug`). Static CRT (`/MT`), like every consumer. Keep both presets warning-free.
-- Tests: `build/release/zcomms-tests.exe [filter...] [-v] [-l] [-k]` (or one area: `zc-<area>-tests.exe`). Must
-  pass before committing. Tests write only under their temp folder and start only non-elevated processes.
+- `simpbuild` + `clang-cl` + `lld-link` (no vcvars): `simpbuild build -c release` (or `simpbuild build` for debug).
+  Static CRT (`/MT` / `/MTd`), like every consumer. Keep both debug and release builds warning-free. `CMakeLists.txt`
+  is kept only for `simpbuildcpp`'s bootstrap CMake build.
+- Tests: `build\sb-release\zcomms-tests.exe [filter...] [-v] [-l] [-k]` (or `build\sb-debug\zcomms-tests.exe`, or one
+  area: `zc-<area>-tests.exe`), plus `build\sb-release\zc-example-hello.exe`. Must pass before committing. Tests write
+  only under their temp folder and start only non-elevated processes.
 - Don't rewrite source files through PowerShell `Get-Content` / `Set-Content` (garbles UTF-8).

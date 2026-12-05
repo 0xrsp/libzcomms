@@ -1,0 +1,53 @@
+# Standalone build of libzcomms tests and example app.
+project libzcomms
+cstd 11
+cxxstd 20
+
+import libzcomms_imgui.sb
+import libzcomms_ui.sb
+
+exe zc-core-tests
+    src tests/core/*.cpp
+    include tests
+    use zc_core zc_test_main zc_flags zc_warnings
+    ldflags $(zc_cfg)
+
+exe zc-text-tests
+    src tests/text/*.cpp
+    include tests
+    use zc_text zc_test_main zc_flags zc_warnings
+    ldflags $(zc_cfg)
+
+exe zc-fs-tests
+    src tests/fs/*.cpp
+    include tests
+    use zc_fs zc_test_main zc_flags zc_warnings
+    ldflags $(zc_cfg)
+
+exe zc-os-tests
+    src tests/os/*.cpp
+    include tests
+    use zc_os zc_test_main zc_flags zc_warnings
+    ldflags $(zc_cfg)
+
+exe zc-net-tests
+    src tests/net/*.cpp
+    include tests
+    use zc_net zc_test_main zc_flags zc_warnings
+    ldflags $(zc_cfg)
+
+exe zc-ui-tests
+    src tests/ui/*.cpp
+    include tests
+    use zc_ui zc_test_main zc_flags zc_warnings
+    ldflags $(zc_cfg)
+
+exe zcomms-tests
+    src tests/core/*.cpp tests/text/*.cpp tests/fs/*.cpp tests/os/*.cpp tests/net/*.cpp tests/ui/*.cpp
+    include tests
+    use zcomms zc_ui zc_test_main zc_flags zc_warnings
+    ldflags $(zc_cfg)
+
+exe zc-example-hello windows
+    src examples/hello.cpp
+    use zc_ui zc_flags zc_warnings
