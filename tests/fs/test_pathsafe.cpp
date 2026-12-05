@@ -62,7 +62,10 @@ TEST(test_sec_open_types_more, "fs: pathsafe default-program types with code-run
                            "C:\\r\\a.diagpkg", "C:\\r\\a.diagcfg", "C:\\r\\a.vsto", "C:\\r\\a.vsix", "C:\\r\\a.msix",
                            "C:\\r\\a.doc", "C:\\r\\a.DOT", "C:\\r\\a.xls", "C:\\r\\a.xlsb", "C:\\r\\a.ppt",
                            "C:\\r\\a.pps", "C:\\r\\a.slk", "C:\\r\\a.iqy", "C:\\r\\a.one", "C:\\r\\a.onepkg",
-                           "C:\\r\\a.{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "C:\\r\\a.{x" };
+                           "C:\\r\\a.{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "C:\\r\\a.{x",
+                           "C:\\r\\a.deskthemepack", "C:\\r\\a.php", "C:\\r\\a.lua", "C:\\r\\a.tcl",
+                           "C:\\r\\a.wsc", "C:\\r\\a.psc1", "C:\\r\\a.hlp", "C:\\r\\a.mda", "C:\\r\\a.ax",
+                           "C:\\r\\notes.txt:s.exe" };
     for (const char* p : runs) CHECKF(path_opens_as_program(p), "should refuse %s", p);
     const char* opens[] = { "C:\\r\\a.docx", "C:\\r\\a.xlsx", "C:\\r\\a.txt", "C:\\r\\a.png" };
     for (const char* p : opens) CHECKF(!path_opens_as_program(p), "should open %s", p);
