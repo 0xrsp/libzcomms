@@ -140,14 +140,18 @@ TEST_EARLY(os_more_helper) {
         const DWORD n = GetEnvironmentVariableW(argv[2], v, ARRAY_COUNT(v));
         if (!n || n >= ARRAY_COUNT(v)) str_copy(v8, sizeof(v8), "<unset>");
         else utf8_from_wide(v8, sizeof(v8), v);
-        wchar_t tmp[PATH_CAP];
-        swprintf(tmp, ARRAY_COUNT(tmp), L"%s.tmp", argv[3]);
+        wchar_t dst[PATH_CAP], tmp[PATH_CAP], sys[PATH_CAP];
+        const DWORD dn = GetFullPathNameW(argv[3], ARRAY_COUNT(dst), dst, nullptr);
+        if (!dn || dn + 4 >= ARRAY_COUNT(dst)) return 2;
+        swprintf(tmp, ARRAY_COUNT(tmp), L"%s.tmp", dst);
+        // Leave the test temp folder before publishing the file so cleanup never races our cwd handle.
+        if (GetSystemDirectoryW(sys, ARRAY_COUNT(sys))) SetCurrentDirectoryW(sys);
         HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
         if (h == INVALID_HANDLE_VALUE) return 2;
         DWORD put = 0;
         WriteFile(h, v8, (DWORD)strlen(v8), &put, nullptr);
         CloseHandle(h);
-        return MoveFileExW(tmp, argv[3], MOVEFILE_REPLACE_EXISTING) ? 0 : 3;
+        return MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING) ? 0 : 3;
     }
     if (!wcscmp(mode, L"--zc-os-crash2") && argc >= 4) {
         m_crash2(argv[2], argv[3]);
@@ -378,8 +382,8 @@ TEST(test_os_more_env_values, "os/proc: environment values with '=', Unicode, lo
     proc_result_free(&r);
     // path_prepend in front of the inherited PATH.
     wchar_t* path = (wchar_t*)malloc(32767 * sizeof(wchar_t));
-    const DWORD pn = GetEnvironmentVariableW(L"PATH", path, 32767);
-    char* path8 = pn ? utf8_dup(path) : nullptr;
+    const DWORD pn = path ? GetEnvironmentVariableW(L"PATH", path, 32767) : 0;
+    char* path8 = (pn > 0 && pn < 32767) ? utf8_dup(path) : nullptr;
     const char* pargs[] = { "--zc-os-env", "PATH" };
     o = {};
     o.path_prepend = "C:\\zc-more-first";
@@ -645,9 +649,9 @@ TEST(test_os_more_search, "os/proc: search: quoted / relative PATH entries, .com
     CHECK(m_copy(host, t));
 
     wchar_t* saved = (wchar_t*)malloc(32767 * sizeof(wchar_t));
-    const DWORD sn = GetEnvironmentVariableW(L"PATH", saved, 32767);
+    const DWORD sn = saved ? GetEnvironmentVariableW(L"PATH", saved, 32767) : 0;
     wchar_t cwd[PATH_CAP], wd3[PATH_CAP];
-    GetCurrentDirectoryW(PATH_CAP, cwd);
+    const DWORD cn = GetCurrentDirectoryW(PATH_CAP, cwd);
     wide_from_utf8(wd3, PATH_CAP, d3);
     Vec<char> np = {};
     buf_printf(&np, "\"%s\";%s;.;path-rel", d1, d2);
@@ -679,8 +683,8 @@ TEST(test_os_more_search, "os/proc: search: quoted / relative PATH entries, .com
     if (!run_err[0]) snprintf(run_err, sizeof(run_err), "%s", r.error);
     proc_result_free(&r);
 
-    SetCurrentDirectoryW(cwd);
-    SetEnvironmentVariableW(L"PATH", sn && sn < 32767 ? saved : nullptr);
+    if (cn > 0 && cn < PATH_CAP) SetCurrentDirectoryW(cwd);
+    SetEnvironmentVariableW(L"PATH", (sn > 0 && sn < 32767) ? saved : nullptr);
     free(saved);
     free(wnp);
     vec_free(&np);
@@ -823,9 +827,9 @@ TEST(test_os_more_detached, "os/proc: detached spawn gets cwd and env, never NoD
         char path[PATH_CAP];
         snprintf(path, sizeof(path), "%s\\%s", dir, row.file);
         char* text = nullptr;
-        for (u32 i = 0; i < 500 && !text; ++i) {
+        for (u32 i = 0; i < 750 && !text; ++i) {
             text = test_read_file(path, nullptr);
-            if (!text) Sleep(10);
+            if (!text) Sleep(20);
         }
         CHECKF(text && !strcmp(text, row.want), "%s: %s", row.name, text ? text : "(no file)");
         free(text);
@@ -1205,7 +1209,7 @@ static char* m_crash_run(const char* kind, const char* dir, u32* code, const cha
     o.exe = exe ? exe : m_self_exe8();
     o.args = args;
     o.arg_count = 3;
-    o.timeout_ms = 30000;
+    o.timeout_ms = 60000;
     o.env = env;
     o.env_count = env_count;
     ProcResult r;

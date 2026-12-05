@@ -20,10 +20,16 @@ enum HardenFail : int {
     HF_RETURN = 32,
     HF_UNEXPECTED = 64,
 };
+struct IdleSync {
+    HANDLE ready;
+    HANDLE stop;
+};
 }  // namespace
 
-static DWORD WINAPI idle_thread(void* ev) {
-    WaitForSingleObject((HANDLE)ev, 10000);
+static DWORD WINAPI idle_thread(void* p) {
+    IdleSync* s = (IdleSync*)p;
+    SetEvent(s->ready);
+    WaitForSingleObject(s->stop, INFINITE);
     return 0;
 }
 
@@ -48,11 +54,15 @@ TEST_EARLY(os_harden_helper) {
     if (argc < 3 || wcscmp(argv[1], L"--zc-os-harden")) return -1;
     const u32 flags = (u32)wcstoul(argv[2], nullptr, 10);
     int fail = 0;
+    PROCESS_MITIGATION_IMAGE_LOAD_POLICY base_img = {};
+    PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY base_ext = {};
+    GetProcessMitigationPolicy(GetCurrentProcess(), ProcessImageLoadPolicy, &base_img, sizeof(base_img));
+    GetProcessMitigationPolicy(GetCurrentProcess(), ProcessExtensionPointDisablePolicy, &base_ext, sizeof(base_ext));
     harden_dll_search();
     if (!harden_process(flags)) fail |= HF_RETURN;
-    HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE t = CreateThread(nullptr, 0, idle_thread, ev, 0, nullptr);
-    Sleep(50);      // DLL_THREAD_ATTACH (the TLS callback) runs before the thread's start routine
+    IdleSync sync = { CreateEventW(nullptr, TRUE, FALSE, nullptr), CreateEventW(nullptr, TRUE, FALSE, nullptr) };
+    HANDLE t = CreateThread(nullptr, 0, idle_thread, &sync, 0, nullptr);
+    if (t) WaitForSingleObject(sync.ready, 10000);      // DLL_THREAD_ATTACH (the TLS callback) ran before the start routine
     u32 count = 0, mask = 0;
     const bool got = t && dacl_info(t, &count, &mask);
     constexpr u32 THREAD_USER = THREAD_QUERY_LIMITED_INFORMATION | SYNCHRONIZE;
@@ -72,20 +82,21 @@ TEST_EARLY(os_harden_helper) {
     }
     PROCESS_MITIGATION_IMAGE_LOAD_POLICY img = {};
     if (!GetProcessMitigationPolicy(GetCurrentProcess(), ProcessImageLoadPolicy, &img, sizeof(img)) ||
-        img.NoRemoteImages != ((flags & HARDEN_NO_REMOTE_IMAGES) ? 1u : 0u) ||
-        img.NoLowMandatoryLabelImages != ((flags & HARDEN_NO_LOW_LABEL_IMAGES) ? 1u : 0u) ||
-        img.PreferSystem32Images != ((flags & HARDEN_PREFER_SYSTEM32) ? 1u : 0u))
+        img.NoRemoteImages != ((base_img.NoRemoteImages || (flags & HARDEN_NO_REMOTE_IMAGES)) ? 1u : 0u) ||
+        img.NoLowMandatoryLabelImages != ((base_img.NoLowMandatoryLabelImages || (flags & HARDEN_NO_LOW_LABEL_IMAGES)) ? 1u : 0u) ||
+        img.PreferSystem32Images != ((base_img.PreferSystem32Images || (flags & HARDEN_PREFER_SYSTEM32)) ? 1u : 0u))
         fail |= HF_IMAGE_POLICY;
     PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY ext = {};
     if (!GetProcessMitigationPolicy(GetCurrentProcess(), ProcessExtensionPointDisablePolicy, &ext, sizeof(ext)) ||
-        ext.DisableExtensionPoints != ((flags & HARDEN_NO_EXTENSION_POINTS) ? 1u : 0u))
+        ext.DisableExtensionPoints != ((base_ext.DisableExtensionPoints || (flags & HARDEN_NO_EXTENSION_POINTS)) ? 1u : 0u))
         fail |= HF_EXT_POLICY;
-    SetEvent(ev);
+    SetEvent(sync.stop);
     if (t) {
-        WaitForSingleObject(t, 5000);
+        WaitForSingleObject(t, INFINITE);
         CloseHandle(t);
     }
-    CloseHandle(ev);
+    CloseHandle(sync.ready);
+    CloseHandle(sync.stop);
     return fail;
 }
 

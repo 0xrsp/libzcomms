@@ -238,10 +238,12 @@ TEST(test_wake, "ui: wake deadlines") {
     CHECK(!wake_due(now) || wake_deadline() != 0.0);
     wake_clear_due(now + 1e9);
     CHECK(wake_deadline() == 0.0);
+    const f64 t0 = timer_now();
     app_wake_in(100.0);
     app_wake_in(200.0);                                 // keeps the earlier one
+    const f64 t1 = timer_now();
     const f64 d = wake_deadline();
-    CHECK(d > now + 99.0 && d < now + 101.0);
+    CHECK(d >= t0 + 99.0 && d <= t1 + 101.0);
     CHECK(!wake_due(timer_now()));
     app_wake_in(-5.0);                                  // negative = now
     CHECK(wake_due(timer_now()));

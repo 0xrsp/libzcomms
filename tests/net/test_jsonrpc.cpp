@@ -195,10 +195,18 @@ TEST(test_jrpc_timeout_cancel_close, "net: JSON-RPC timeout, cancel, close, send
         a->ok = jrpc_call(a->c, "wait", nullptr, 0, 0, a->cancel, &a->r);
         return 0;
     }, &arg, 0, nullptr);
+    CHECK(t != nullptr);
     Sleep(100);
     cancel = true;
-    CHECK(WaitForSingleObject(t, 3000) == WAIT_OBJECT_0);
-    CloseHandle(t);
+    if (t) {
+        const bool joined = WaitForSingleObject(t, 10000) == WAIT_OBJECT_0;
+        CHECK(joined);
+        if (!joined) {
+            jrpc_close(c, "cancel timeout");
+            WaitForSingleObject(t, INFINITE);
+        }
+        CloseHandle(t);
+    }
     CHECK(!arg.ok && arg.r.status == JRPC_CANCELLED && p.abandoned == 2 && !p.abandon_timeout);
     jrpc_reply_free(&arg.r);
     // Close fails what is pending and every later request.

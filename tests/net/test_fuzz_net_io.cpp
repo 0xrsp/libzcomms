@@ -332,7 +332,13 @@ TEST(test_fuzz_pipe_framing, "fuzz: pipe server framing matches the line model (
         c.flags = cfgs[i].server_flags;
         servers[i] = pipe_server_start(&c, names[i], sizeof(names[i]));
         CHECK(servers[i] != nullptr);
-        if (!servers[i]) return;
+        if (!servers[i]) {
+            for (u32 j = 0; j <= i; ++j) {
+                if (servers[j]) pipe_server_stop(servers[j]);
+                if (echo[j].disc_ev) CloseHandle(echo[j].disc_ev);
+            }
+            return;
+        }
     }
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     constexpr u32 CAP = 2048;
@@ -359,6 +365,7 @@ TEST(test_fuzz_pipe_framing, "fuzz: pipe server framing matches the line model (
             if (at < len) want_lines += model_line(in + at, len - at, cf.line_flags, cf.max, &tail);
             vec_free(&tail);
         }
+        ResetEvent(echo[ci].disc_ev);
         HANDLE h = fz_connect(names[ci]);
         FUZZ_CHECK(h != nullptr, it, in, len);
         if (!h) break;
@@ -376,7 +383,12 @@ TEST(test_fuzz_pipe_framing, "fuzz: pipe server framing matches the line model (
             if (!ok) fprintf(stderr, "  config %u: got %u bytes, want %u\n", ci, got.count, want.count);
         }
         CloseHandle(h);
-        WaitForSingleObject(echo[ci].disc_ev, 5000);
+        const u64 disc_end = GetTickCount64() + 5000;
+        while (echo[ci].disconnects < disc0 + 1) {
+            const u64 now = GetTickCount64();
+            if (now >= disc_end) break;
+            WaitForSingleObject(echo[ci].disc_ev, (DWORD)(disc_end - now));
+        }
         const LONG handled = echo[ci].lines - lines0;
         FUZZ_CHECK(echo[ci].disconnects == disc0 + 1 && handled == (LONG)want_lines, it, in, len);
         if (handled != (LONG)want_lines) fprintf(stderr, "  config %u: %ld lines handled, model %u\n", ci, handled, want_lines);
@@ -615,6 +627,10 @@ bool fz_request(const HttpRequest* req, u32 it, const void* input, u32 input_len
     if (c) {
         const bool done = WaitForSingleObject(rec.done, 30000) == WAIT_OBJECT_0;
         FUZZ_CHECK(done, it, input, input_len);
+        if (!done) {
+            http_cancel(c);
+            WaitForSingleObject(rec.done, INFINITE);
+        }
         http_release(c);
         ok = done;
     }

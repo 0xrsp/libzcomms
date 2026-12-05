@@ -96,7 +96,14 @@ static bool write_ads(const char* path8, const char* text) {
     snprintf(ads, sizeof(ads), "%s:Zone.Identifier", path8);
     wchar_t w[PATH_CAP];
     if (!wide_from_utf8(w, PATH_CAP, ads)) return false;
-    HANDLE f = CreateFileW(w, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    HANDLE f = INVALID_HANDLE_VALUE;
+    for (u32 attempt = 0; attempt < 16; ++attempt) {
+        f = CreateFileW(w, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE) break;
+        const DWORD e = GetLastError();
+        if (e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION) return false;
+        Sleep(20);
+    }
     if (f == INVALID_HANDLE_VALUE) return false;
     const bool ok = file_write_all(f, text, strlen(text));
     CloseHandle(f);
@@ -150,7 +157,13 @@ TEST(test_file_trust, "fs: portable file trust (Mark of the Web, owner, ACLs)") 
     CHECK(!file_trust_ok(ini, FILETRUST_ALL, why, sizeof(why)));
     char ads[PATH_CAP];
     snprintf(ads, sizeof(ads), "%s:Zone.Identifier", ini);
-    CHECK(file_delete(ads));
+    bool deleted = false;
+    for (u32 attempt = 0; attempt < 16 && !deleted; ++attempt) {
+        deleted = file_delete(ads);
+        if (!deleted && GetLastError() == ERROR_SHARING_VIOLATION) Sleep(20);
+        else break;
+    }
+    CHECK(deleted);
     CHECK(file_trust_ok(ini, FILETRUST_ALL, why, sizeof(why)));
 
     // The file writable by Users: rejected.

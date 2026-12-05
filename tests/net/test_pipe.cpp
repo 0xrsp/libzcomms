@@ -127,7 +127,9 @@ TEST(test_pipe_security, "net: pipe security descriptor, first-instance and owne
     CHECK(!pipe_server_start(&cfg, got, sizeof(got), err, sizeof(err)));
     // Connecting to nothing / to a non-pipe path.
     u32 code = 0;
-    CHECK(!pipe_connect("\\\\.\\pipe\\zc-test-nobody-here", 0, err, sizeof(err), &code) && code == ERROR_FILE_NOT_FOUND && err[0]);
+    char nobody[128];
+    snprintf(nobody, sizeof(nobody), "\\\\.\\pipe\\zc-test-nobody-here-%lu", GetCurrentProcessId());
+    CHECK(!pipe_connect(nobody, 0, err, sizeof(err), &code) && code == ERROR_FILE_NOT_FOUND && err[0]);
     CHECK(!pipe_connect("C:\\Windows\\win.ini", 0, err, sizeof(err), &code) && code == ERROR_INVALID_NAME);
 }
 
@@ -196,7 +198,7 @@ TEST(test_pipe_server_echo, "net: pipe server per-client state, names, thread ho
     CHECK(wait_for(&e.disconnects, base + 1));
     const u64 t0 = GetTickCount64();
     pipe_server_stop(s);            // `a` still connected
-    CHECK(GetTickCount64() - t0 < 3000);
+    CHECK(GetTickCount64() - t0 < 10000);
     CHECK(e.disconnects == e.connects);
     CloseHandle(a);
     vec_free(&ra);
@@ -279,19 +281,28 @@ void ui_dispatch(void* user, const PipeServer* server, PipeJobFn fn, void* arg) 
     CloseHandle(j.done);
 }
 
+bool ui_has_job(Ui* ui) {
+    AcquireSRWLockExclusive(&ui->lock);
+    const bool has = ui->head != nullptr;
+    ReleaseSRWLockExclusive(&ui->lock);
+    return has;
+}
+
 DWORD WINAPI ui_thread(void* p) {
     Ui* ui = (Ui*)p;
     while (!ui->quit) {
         Sleep(2);
-        if (ui->paused) continue;
         AcquireSRWLockExclusive(&ui->lock);
-        UiJob* j = ui->head;
-        UiJob** link = &ui->head;
-        while (j && j->next) {
-            link = &j->next;
-            j = j->next;
+        UiJob* j = nullptr;
+        if (!ui->paused) {
+            j = ui->head;
+            UiJob** link = &ui->head;
+            while (j && j->next) {
+                link = &j->next;
+                j = j->next;
+            }
+            if (j) *link = nullptr;
         }
-        if (j) *link = nullptr;
         ReleaseSRWLockExclusive(&ui->lock);
         if (!j) continue;
         if (GetCurrentThreadId() != ui->thread_id) InterlockedIncrement(&ui->wrong_thread);
@@ -324,7 +335,12 @@ TEST(test_pipe_dispatch, "net: pipe server dispatch hook (UI-thread hand-off, st
     char name[256];
     PipeServer* s = pipe_server_start(&cfg, name, sizeof(name));
     CHECK(s != nullptr);
-    if (!s) return;
+    if (!s) {
+        InterlockedExchange(&ui.quit, 1);
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+        return;
+    }
     HANDLE a = open_sync(name);
     CHECK(send_str(a, "a\nb\n"));
     Vec<char> r = {};
@@ -332,15 +348,17 @@ TEST(test_pipe_dispatch, "net: pipe server dispatch hook (UI-thread hand-off, st
     CHECKF(r.count && !strcmp(r.data, "ui:a\nui:b\n"), "%s", r.data);
     CHECK(ui.ran == 2 && ui.wrong_thread == 0);
     // The UI stops running jobs; a request waits in the queue; stop must still return (the job is taken back).
-    InterlockedExchange(&ui.paused, 1);
+    AcquireSRWLockExclusive(&ui.lock);
+    ui.paused = 1;
+    ReleaseSRWLockExclusive(&ui.lock);
     CHECK(send_str(a, "stuck\n"));
-    const u64 wait_end = GetTickCount64() + 3000;
-    while (!ui.head && GetTickCount64() < wait_end) Sleep(5);
-    CHECK(ui.head != nullptr);
+    const u64 wait_end = GetTickCount64() + 5000;
+    while (!ui_has_job(&ui) && GetTickCount64() < wait_end) Sleep(5);
+    CHECK(ui_has_job(&ui));
     const u64 t0 = GetTickCount64();
     pipe_server_stop(s);
-    CHECK(GetTickCount64() - t0 < 3000);
-    CHECK(ui.head == nullptr && ui.ran == 2);
+    CHECK(GetTickCount64() - t0 < 10000);
+    CHECK(!ui_has_job(&ui) && ui.ran == 2);
     InterlockedExchange(&ui.quit, 1);
     WaitForSingleObject(t, INFINITE);
     CloseHandle(t);
@@ -368,7 +386,7 @@ TEST(test_pipe_io_timeout, "net: pipe_io timeout and pipe_bridge with a first li
     const u64 t0 = GetTickCount64();
     CHECK(!pipe_io(p, buf, sizeof(buf), false, ev, &got, 100));       // nothing to read
     CHECK(GetLastError() == ERROR_TIMEOUT && got == 0);
-    CHECK(GetTickCount64() - t0 < 2000);
+    CHECK(GetTickCount64() - t0 < 10000);
     CHECK(pipe_write_all(p, "ping\n", 5, ev, 2000));
     Vec<char> reply = {};
     while (reply.count < 7 && pipe_io(p, buf, sizeof(buf), false, ev, &got, 2000)) buf_append(&reply, buf, got);

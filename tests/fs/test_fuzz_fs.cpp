@@ -629,7 +629,11 @@ TEST(test_fuzz_file_round_trips, "fuzz: fs read / write / append / load round tr
             const bool text = !memchr(model, 0, ml);
             const u64 max = fuzz_chance(&r, 4) && ml ? ml - 1 : ml + fuzz_below(&r, 10);
             FileLoad l;
-            const u8 st = file_load_or_set_aside(p, max, file_check_text, nullptr, &l);
+            u8 st = file_load_or_set_aside(p, max, file_check_text, nullptr, &l);
+            for (u32 attempt = 0; attempt < 10 && st == FILE_LOAD_STUCK; ++attempt) {
+                Sleep(20);
+                st = file_load_or_set_aside(p, max, file_check_text, nullptr, &l);
+            }
             if (text && max >= ml) {
                 CHECKF(st == FILE_LOAD_OK && l.len == ml && !memcmp(l.data, model, ml), "iter %u: load", it);
                 free(l.data);

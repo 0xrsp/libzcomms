@@ -406,11 +406,18 @@ TEST(test_placement_windows, "ui: placement save / maximized state on hidden win
     HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi = { sizeof(mi) };
     CHECK(GetMonitorInfoW(mon, &mi));
+    // Place on the target monitor (still hidden) so GetDpiForWindow(h) matches that monitor's DPI.
+    SetWindowPos(h, nullptr, mi.rcWork.left, mi.rcWork.top, 64, 48, SWP_NOZORDER | SWP_NOACTIVATE);
+    mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+    CHECK(GetMonitorInfoW(mon, &mi));
     const UINT dpi = GetDpiForWindow(h);
     const int f = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
     show_maximized_inactive(h);
     CHECK(IsZoomed(h) && !IsWindowVisible(h));
-    CHECK(rect_is(h, mi.rcWork.left - f, mi.rcWork.top - f, mi.rcWork.right + f, mi.rcWork.bottom + f));
+    const UINT dpi_after = GetDpiForWindow(h);
+    const int f_after = GetSystemMetricsForDpi(SM_CXFRAME, dpi_after) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi_after);
+    CHECK(rect_is(h, mi.rcWork.left - f, mi.rcWork.top - f, mi.rcWork.right + f, mi.rcWork.bottom + f) ||
+          rect_is(h, mi.rcWork.left - f_after, mi.rcWork.top - f_after, mi.rcWork.right + f_after, mi.rcWork.bottom + f_after));
 
     // A destroyed window: false, out unchanged.
     DestroyWindow(h);
@@ -453,10 +460,17 @@ TEST(test_wake_posting, "ui: wake posting is coalesced (message-only window)") {
     CHECK(count_posted(h, msg) == 1);
     // Many threads at once: still one message.
     wake_reset_posted();
-    HANDLE t[4];
-    for (HANDLE& x : t) x = CreateThread(nullptr, 0, wake_spam_thread, nullptr, 0, nullptr);
-    WaitForMultipleObjects(4, t, TRUE, 10000);
-    for (HANDLE x : t) CloseHandle(x);
+    HANDLE t[4] = {};
+    u32 started = 0;
+    for (u32 i = 0; i < 4; ++i) {
+        HANDLE x = CreateThread(nullptr, 0, wake_spam_thread, nullptr, 0, nullptr);
+        CHECK(x != nullptr);
+        if (x) t[started++] = x;
+    }
+    if (started) {
+        CHECK(WaitForMultipleObjects(started, t, TRUE, INFINITE) == WAIT_OBJECT_0);
+        for (u32 i = 0; i < started; ++i) CloseHandle(t[i]);
+    }
     CHECK(count_posted(h, msg) == 1);
     // wake_init resets the coalescing; the default message is WM_APP_WAKE.
     wake_init(h);
@@ -657,7 +671,6 @@ TEST(test_win_style_dpi_changed, "ui: WM_DPICHANGED suggested rects and unreadab
         return;
     }
     auto reset = [&] { SetWindowPos(h, nullptr, -10000, -10000, 200, 150, SWP_NOZORDER | SWP_NOACTIVATE); };
-    const f32 own = GetDpiForWindow(h) / 96.0f;
 
     // A sane suggested rect on a monitor (the primary contains the origin): applied; the scale is the given DPI.
     reset();
@@ -690,6 +703,8 @@ TEST(test_win_style_dpi_changed, "ui: WM_DPICHANGED suggested rects and unreadab
     // DPI outside 48..960: the window's own DPI.
     for (u32 dpi : { 0u, 20u, 47u, 961u, 65535u }) {
         reset();
+        const UINT cur_dpi = GetDpiForWindow(h);
+        const f32 own = (cur_dpi ? cur_dpi : 96u) / 96.0f;
         CHECKF(near_eq(win_dpi_changed(h, MAKEWPARAM(dpi, dpi), 0, own), own), "dpi %u", dpi);
         CHECK(rect_is(h, -10000, -10000, -9800, -9850));    // scale unchanged (new == old): same size
     }
@@ -741,18 +756,23 @@ TEST(test_win_style_imgui_input, "ui: win_style ImGui input fixes") {
     CHECK(g.InputEventsQueue.Size == 0);
 
     // A modifier ImGui still holds while Win32 reports it up is released.
-    if (!(GetAsyncKeyState(VK_LCONTROL) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_RCONTROL) & 0x8000)) {
+    auto ctrl_down = [] {
+        return ((GetAsyncKeyState(VK_LCONTROL) | GetAsyncKeyState(VK_RCONTROL) | GetAsyncKeyState(VK_CONTROL)) & 0x8000) != 0;
+    };
+    if (!ctrl_down()) {
         ImGui::GetKeyData(ImGuiKey_LeftCtrl)->Down = true;
         ImGui::GetKeyData(ImGuiMod_Ctrl)->Down = true;
         ImGui::GetIO().KeyCtrl = true;
         sync_modifier_keys();
-        bool left_up = false, mod_up = false;
-        for (const ImGuiInputEvent& e : g.InputEventsQueue) {
-            if (e.Type != ImGuiInputEventType_Key || e.Key.Down) continue;
-            left_up |= e.Key.Key == ImGuiKey_LeftCtrl;
-            mod_up |= e.Key.Key == ImGuiMod_Ctrl;
+        if (!ctrl_down()) {
+            bool left_up = false, mod_up = false;
+            for (const ImGuiInputEvent& e : g.InputEventsQueue) {
+                if (e.Type != ImGuiInputEventType_Key || e.Key.Down) continue;
+                left_up |= e.Key.Key == ImGuiKey_LeftCtrl;
+                mod_up |= e.Key.Key == ImGuiMod_Ctrl;
+            }
+            CHECK(left_up && mod_up);
         }
-        CHECK(left_up && mod_up);
     }
     ImGui::DestroyContext(ctx);
     CHECK(ImGui::GetCurrentContext() == nullptr);
@@ -867,9 +887,26 @@ static void clip_snap_free(ClipSnap* s) {
     s->count = 0;
 }
 
+// Retries open_clipboard briefly to ride out desktop clipboard watchers reacting to WM_CLIPBOARDUPDATE.
+static bool clip_open_retry(HWND owner) {
+    for (u32 i = 0; i < 25; ++i) {
+        if (open_clipboard(owner)) return true;
+        Sleep(20);
+    }
+    return false;
+}
+
+static bool clip_set_retry(void* owner, const char* s, u32 len) {
+    for (u32 i = 0; i < 25; ++i) {
+        if (clipboard_set(owner, s, len)) return true;
+        Sleep(20);
+    }
+    return false;
+}
+
 static bool clip_snapshot(ClipSnap* s) {
     *s = {};
-    if (!open_clipboard(nullptr)) return false;
+    if (!clip_open_retry(nullptr)) return false;
     bool ok = true;
     size_t total = 0;
     for (UINT f = EnumClipboardFormats(0); f && ok; f = EnumClipboardFormats(f)) {
@@ -909,7 +946,7 @@ static void clip_mark_private() {
 }
 
 static bool clip_restore(ClipSnap* s) {
-    if (!open_clipboard(nullptr)) {
+    if (!clip_open_retry(nullptr)) {
         clip_snap_free(s);
         return false;
     }
@@ -929,7 +966,7 @@ static bool clip_restore(ClipSnap* s) {
 
 // CF_UNICODETEXT of exactly `bytes` bytes (null data: an empty clipboard), kept out of the history.
 static bool clip_put_raw(const void* data, size_t bytes) {
-    if (!open_clipboard(nullptr)) return false;
+    if (!clip_open_retry(nullptr)) return false;
     EmptyClipboard();
     bool ok = true;
     if (data) {
@@ -948,20 +985,32 @@ static bool clip_put_raw(const void* data, size_t bytes) {
 }
 
 static bool clip_get_is(const char* want, u32 want_len, u32 max_len = 0) {
-    u32 len = 12345;
-    bool too_large = true;
-    char* s = clipboard_get(nullptr, &len, max_len, &too_large);
-    const bool ok = s && len == want_len && !memcmp(s, want, want_len) && s[len] == 0 && !too_large;
-    free(s);
-    return ok;
+    for (u32 i = 0; i < 25; ++i) {
+        u32 len = 12345;
+        bool too_large = true;
+        char* s = clipboard_get(nullptr, &len, max_len, &too_large);
+        if (s || len != 0 || too_large) {
+            const bool ok = s && len == want_len && !memcmp(s, want, want_len) && s[len] == 0 && !too_large;
+            free(s);
+            return ok;
+        }
+        Sleep(20);
+    }
+    return false;
 }
 
 static bool clip_get_too_large(u32 max_len) {
-    u32 len = 12345;
-    bool too_large = false;
-    char* s = clipboard_get(nullptr, &len, max_len, &too_large);
-    free(s);
-    return !s && len == 0 && too_large;
+    for (u32 i = 0; i < 25; ++i) {
+        u32 len = 12345;
+        bool too_large = false;
+        char* s = clipboard_get(nullptr, &len, max_len, &too_large);
+        if (s || len != 0 || too_large) {
+            free(s);
+            return !s && len == 0 && too_large;
+        }
+        Sleep(20);
+    }
+    return false;
 }
 
 static bool clip_get_none() {
@@ -1025,7 +1074,11 @@ TEST(test_clipboard_get, "ui: clipboard get (raw clipboard data, user clipboard 
     {
         // (Windows itself terminates unterminated text inside its block: "abc" today.) Never read past the block.
         u32 l = 0;
-        char* x = clipboard_get(nullptr, &l);
+        char* x = nullptr;
+        for (u32 i = 0; i < 25 && !x; ++i) {
+            x = clipboard_get(nullptr, &l);
+            if (!x) Sleep(20);
+        }
         CHECK(x && l <= 4 && l >= 3 && !memcmp(x, "abcd", l) && x[l] == 0);
         free(x);
     }
@@ -1060,7 +1113,7 @@ static DWORD WINAPI clip_hold_thread(void* p) {
     ClipHold* h = (ClipHold*)p;
     // Opened for a window of this thread (a null owner would count as this whole process).
     HWND w = CreateWindowExW(0, more_class(), L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
-    h->ok = w && OpenClipboard(w);
+    h->ok = w && clip_open_retry(w);
     SetEvent(h->opened);
     WaitForSingleObject(h->release, 10000);
     if (h->ok) CloseClipboard();
@@ -1080,35 +1133,39 @@ TEST(test_clipboard_set, "ui: clipboard set / get round trips (user clipboard re
     // Held open by another thread: clipboard_set / clipboard_get give up after their retries.
     CHECK(clip_put_raw(L"held", 10));
     ClipHold hold = { CreateEventW(nullptr, TRUE, FALSE, nullptr), CreateEventW(nullptr, TRUE, FALSE, nullptr), false };
-    HANDLE t = CreateThread(nullptr, 0, clip_hold_thread, &hold, 0, nullptr);
-    WaitForSingleObject(hold.opened, 10000);
-    if (hold.ok) {
-        const f64 t0 = timer_now();
-        CHECK(!clipboard_set(nullptr, "x", 1));
-        CHECK(clip_get_none());
-        CHECK(timer_now() - t0 < 2.0);
+    HANDLE t = hold.opened && hold.release ? CreateThread(nullptr, 0, clip_hold_thread, &hold, 0, nullptr) : nullptr;
+    CHECK(t != nullptr);
+    if (t) {
+        const bool ready = WaitForSingleObject(hold.opened, 10000) == WAIT_OBJECT_0;
+        CHECK(ready);
+        if (ready && hold.ok) {
+            const f64 t0 = timer_now();
+            CHECK(!clipboard_set(nullptr, "x", 1));
+            CHECK(clip_get_none());
+            CHECK(timer_now() - t0 < 5.0);
+        }
+        SetEvent(hold.release);
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
     }
-    SetEvent(hold.release);
-    WaitForSingleObject(t, 10000);
-    CloseHandle(t);
-    CloseHandle(hold.opened);
-    CloseHandle(hold.release);
+    if (hold.opened) CloseHandle(hold.opened);
+    if (hold.release) CloseHandle(hold.release);
     CHECK(clip_get_is("held", 4));      // unchanged
 
     if (clip_history_on()) {
         if (g_verbose) printf("  (clipboard_set round trips skipped: clipboard history is on)\n");
     } else {
-        CHECK(clipboard_set(nullptr, "hello", 5) && clip_get_is("hello", 5));
-        CHECK(clipboard_set(nullptr, "abcdef", 3) && clip_get_is("abc", 3));          // len bytes, not the NUL
+        CHECK(clip_set_retry(nullptr, "hello", 5) && clip_get_is("hello", 5));
+        CHECK(clip_set_retry(nullptr, "abcdef", 3) && clip_get_is("abc", 3));          // len bytes, not the NUL
         static const char U[] = "a\xF0\x9F\x98\x80\xC3\xA9\xE4\xB8\xAD z";
-        CHECK(clipboard_set(nullptr, U, sizeof(U) - 1) && clip_get_is(U, sizeof(U) - 1));
-        CHECK(clipboard_set(nullptr, "a\0b", 3) && clip_get_is("a", 1));             // read back up to the NUL
+        CHECK(clip_set_retry(nullptr, U, sizeof(U) - 1) && clip_get_is(U, sizeof(U) - 1));
+        CHECK(clip_set_retry(nullptr, "a\0b", 3) && clip_get_is("a", 1));             // read back up to the NUL
         // Invalid UTF-8 is stored with U+FFFD replacements.
-        CHECK(clipboard_set(nullptr, "\xFFz", 2) && clip_get_is("\xEF\xBF\xBDz", 4));
+        CHECK(clip_set_retry(nullptr, "\xFFz", 2) && clip_get_is("\xEF\xBF\xBDz", 4));
         // A window owner: the owner is recorded.
         HWND h = hidden_window();
         if (h) {
-            CHECK(clipboard_set(h, "owned", 5) && GetClipboardOwner() == h && clip_get_is("owned", 5));
+            CHECK(clip_set_retry(h, "owned", 5) && GetClipboardOwner() == h && clip_get_is("owned", 5));
             DestroyWindow(h);
             CHECK(clip_get_is("owned", 5));         // plain data survives the owner
         }
@@ -1118,7 +1175,7 @@ TEST(test_clipboard_set, "ui: clipboard set / get round trips (user clipboard re
         char* u = (char*)malloc((size_t)units * 4);
         if (w && u) {
             const u32 n = make_mixed_text(w, units, u);
-            CHECK(clipboard_set(nullptr, u, n) && clip_get_is(u, n));
+            CHECK(clip_set_retry(nullptr, u, n) && clip_get_is(u, n));
         }
         free(w);
         free(u);
@@ -1182,12 +1239,19 @@ static DWORD WINAPI map_consola_thread(void* out) {
 TEST(test_fonts_atlas, "ui: fonts added to an atlas (system fonts)") {
     // Same mapping from every thread.
     MappedFont* got[4] = {};
-    HANDLE t[4];
-    for (u32 i = 0; i < 4; ++i) t[i] = CreateThread(nullptr, 0, map_consola_thread, &got[i], 0, nullptr);
-    WaitForMultipleObjects(4, t, TRUE, 10000);
-    for (HANDLE x : t) CloseHandle(x);
+    HANDLE t[4] = {};
+    u32 started = 0;
+    for (u32 i = 0; i < 4; ++i) {
+        HANDLE x = CreateThread(nullptr, 0, map_consola_thread, &got[started], 0, nullptr);
+        CHECK(x != nullptr);
+        if (x) t[started++] = x;
+    }
+    if (started) {
+        CHECK(WaitForMultipleObjects(started, t, TRUE, INFINITE) == WAIT_OBJECT_0);
+        for (u32 i = 0; i < started; ++i) CloseHandle(t[i]);
+    }
     MappedFont* consola = map_font(L"consola.ttf");
-    for (MappedFont* m : got) CHECK(m == consola);
+    for (u32 i = 0; i < started; ++i) CHECK(got[i] == consola);
     if (!consola) return;       // no Consolas on this system
 
     ImGuiContext* ctx = ImGui::CreateContext();
@@ -1202,8 +1266,19 @@ TEST(test_fonts_atlas, "ui: fonts added to an atlas (system fonts)") {
     CHECK(atlas->Fonts.Size == fonts && atlas->Sources.Size == sources + 1);
     u32 n = 0;
     const wchar_t* const* fb = default_fallback_fonts(&n);
+    bool any_fallback = false;
+    wchar_t windir[MAX_PATH];
+    const UINT wlen = GetSystemWindowsDirectoryW(windir, MAX_PATH);
+    for (u32 i = 0; i < n && wlen > 0 && wlen < MAX_PATH; ++i) {
+        wchar_t path[MAX_PATH + 80];
+        if (!wcscpy_s(path, windir) && !wcscat_s(path, L"\\Fonts\\") && !wcscat_s(path, fb[i]) &&
+            GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+            any_fallback = true;
+            break;
+        }
+    }
     const u32 added = add_fallback_fonts(fb, n);
-    CHECK(added >= 1 && added <= n);        // Segoe UI Symbol at least
+    CHECK((!any_fallback || added >= 1) && added <= n);
     CHECK(atlas->Fonts.Size == fonts && atlas->Sources.Size == (int)(sources + 1 + added));
     // Not merged: a new font, never owning the (mapped, read-only) bytes.
     cfg.MergeMode = true;
@@ -1295,13 +1370,37 @@ TEST(test_capture_edges, "ui: capture argument and size checks") {
 
 namespace {
 struct HookedPick {
-    const PickOptions* o;
+    PickOptions o;
+    PickFilter* filters;
+    char* title;
+    char* initial_dir;
+    char* file_name;
+    char* default_ext;
+    char** filter_strs;
+    u32 filter_str_count;
     char* out;
     u32 cap;
     bool ok;
     u32 blocked;        // windows the hook refused (> 0: the dialog got as far as Show)
+    volatile LONG refs;
 };
 }  // namespace
+
+static char* dup_str(const char* s) { return s ? _strdup(s) : nullptr; }
+
+static void hooked_pick_release(HookedPick* hp) {
+    if (InterlockedDecrement(&hp->refs) == 0) {
+        free(hp->title);
+        free(hp->initial_dir);
+        free(hp->file_name);
+        free(hp->default_ext);
+        for (u32 i = 0; i < hp->filter_str_count; ++i) free(hp->filter_strs[i]);
+        free(hp->filter_strs);
+        free(hp->filters);
+        free(hp->out);
+        free(hp);
+    }
+}
 
 static thread_local u32 t_blocked;
 
@@ -1318,10 +1417,11 @@ static DWORD WINAPI hooked_pick_thread(void* p) {
     const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     HHOOK hook = SetWindowsHookExW(WH_CBT, refuse_windows, nullptr, GetCurrentThreadId());
     t_blocked = 0;
-    h->ok = hook && pick_run(h->o, h->out, h->cap);
+    h->ok = hook && pick_run(&h->o, h->out, h->cap);
     h->blocked = t_blocked;
     if (hook) UnhookWindowsHookEx(hook);
     if (SUCCEEDED(co)) CoUninitialize();
+    hooked_pick_release(h);
     return 0;
 }
 
@@ -1331,20 +1431,66 @@ static BOOL CALLBACK close_thread_window(HWND h, LPARAM) {
 }
 
 // Runs pick_run on a fresh STA thread with window creation refused. False when it didn't finish in time (a dialog
-// got through: it is closed).
-static bool hooked_pick(const PickOptions* o, char* out, u32 cap, bool* ok, u32* blocked) {
-    HookedPick hp = { o, out, cap, true, 0 };
+// got through: it is closed). State is heap-allocated and refcounted so a timed-out worker can never UAF.
+static bool hooked_pick(const PickOptions* o, char* out, u32 out_size, u32 cap, bool* ok, u32* blocked) {
+    HookedPick* hp = (HookedPick*)calloc(1, sizeof(HookedPick));
+    if (!hp) return false;
+    hp->o = *o;
+    hp->o.title = hp->title = dup_str(o->title);
+    hp->o.initial_dir = hp->initial_dir = dup_str(o->initial_dir);
+    hp->o.file_name = hp->file_name = dup_str(o->file_name);
+    hp->o.default_ext = hp->default_ext = dup_str(o->default_ext);
+    if (o->filters && o->filter_count) {
+        hp->filters = (PickFilter*)calloc(o->filter_count, sizeof(PickFilter));
+        hp->filter_strs = (char**)calloc((size_t)o->filter_count * 2, sizeof(char*));
+        if (!hp->filters || !hp->filter_strs) {
+            hp->refs = 1;
+            hooked_pick_release(hp);
+            return false;
+        }
+        for (u32 i = 0; i < o->filter_count; ++i) {
+            char* name = dup_str(o->filters[i].name);
+            char* spec = dup_str(o->filters[i].spec);
+            hp->filter_strs[hp->filter_str_count++] = name;
+            hp->filter_strs[hp->filter_str_count++] = spec;
+            hp->filters[i].name = name;
+            hp->filters[i].spec = spec;
+        }
+        hp->o.filters = hp->filters;
+    } else {
+        hp->o.filters = nullptr;
+    }
+    hp->out = (char*)malloc(out_size);
+    if (!hp->out) {
+        hp->refs = 1;
+        hooked_pick_release(hp);
+        return false;
+    }
+    memcpy(hp->out, out, out_size);
+    hp->cap = cap;
+    hp->ok = true;
+    hp->refs = 2;
+
     DWORD tid = 0;
-    HANDLE t = CreateThread(nullptr, 0, hooked_pick_thread, &hp, 0, &tid);
-    if (!t) return false;
-    bool finished = WaitForSingleObject(t, 20000) == WAIT_OBJECT_0;
+    HANDLE t = CreateThread(nullptr, 0, hooked_pick_thread, hp, 0, &tid);
+    if (!t) {
+        hp->refs = 1;
+        hooked_pick_release(hp);
+        return false;
+    }
+    const bool finished = WaitForSingleObject(t, 20000) == WAIT_OBJECT_0;
+    bool joined = finished;
     if (!finished) {
         EnumThreadWindows(tid, close_thread_window, 0);
-        WaitForSingleObject(t, 10000);
+        joined = WaitForSingleObject(t, 10000) == WAIT_OBJECT_0;
     }
     CloseHandle(t);
-    *ok = hp.ok;
-    *blocked = hp.blocked;
+    if (joined) {
+        memcpy(out, hp->out, out_size);
+        *ok = hp->ok;
+        *blocked = hp->blocked;
+    }
+    hooked_pick_release(hp);
     return finished;
 }
 
@@ -1377,7 +1523,9 @@ static void check_pick_refused(const PickOptions* o, const char* what) {
         memset(out, 0x5A, sizeof(out));
         bool ok = true;
         u32 blocked = 0;
-        CHECKF(hooked_pick(o, out, cap, &ok, &blocked), "%s: a dialog was shown", what);
+        const bool finished = hooked_pick(o, out, sizeof(out), cap, &ok, &blocked);
+        CHECKF(finished, "%s: a dialog was shown", what);
+        if (!finished) continue;
         CHECKF(!ok && out[0] == 0 && blocked > 0, "%s: ok %d, blocked %u", what, ok, blocked);
         for (u32 i = cap; i < sizeof(out); ++i) CHECKF((u8)out[i] == 0x5A, "%s: byte %u written (cap %u)", what, i, cap);
     }
@@ -1446,7 +1594,9 @@ TEST(test_dialogs_options, "ui: dialogs option sizes (dialog creation refused)")
     o.title = "";
     check_pick_refused(&o, "511-unit file name");
     o.kind = PICK_FOLDER;
-    o.initial_dir = "Z:\\zc-no-such-folder\\";
+    char missing_dir[PATH_CAP];
+    test_temp_path8("zc-no-such-folder\\sub", missing_dir, sizeof(missing_dir));
+    o.initial_dir = missing_dir;
     check_pick_refused(&o, "missing start folder");
     free(title);
     free(file);

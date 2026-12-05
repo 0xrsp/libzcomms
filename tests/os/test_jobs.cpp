@@ -34,11 +34,14 @@ TEST(test_os_jobs_basic, "os/jobs: start / wait, job_for") {
 
 static std::atomic<u32> s_limit{ 0 };
 static u32 test_limit() { return s_limit.load(); }
+static SRWLOCK s_init_lock = SRWLOCK_INIT;
 static std::atomic<u32> s_inits{ 0 };
 static wchar_t s_init_name[64];
 static void test_thread_init(const wchar_t* name) {
+    AcquireSRWLockExclusive(&s_init_lock);
     wcsncpy_s(s_init_name, name, _TRUNCATE);
-    s_inits.fetch_add(1);
+    ReleaseSRWLockExclusive(&s_init_lock);
+    s_inits.fetch_add(1, std::memory_order_release);
 }
 
 namespace {
@@ -96,7 +99,11 @@ TEST(test_os_jobs_hooks, "os/jobs: concurrency limit, thread init and disable ho
     SetEvent(b.go);
     for (Job& m : many) job_wait(&m);
     CHECK(b.ran.load() == 80);
-    CHECK(s_inits.load() > 0 && !wcscmp(s_init_name, L"zc-test-worker"));
+    wchar_t got_name[64];
+    AcquireSRWLockShared(&s_init_lock);
+    wcsncpy_s(got_name, s_init_name, _TRUNCATE);
+    ReleaseSRWLockShared(&s_init_lock);
+    CHECK(s_inits.load(std::memory_order_acquire) > 0 && !wcscmp(got_name, L"zc-test-worker"));
     CloseHandle(b.go);
 
     // Disable variable: everything inline.

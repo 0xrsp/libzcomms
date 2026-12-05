@@ -986,7 +986,13 @@ bool make_private_dir(const char* dir8, const wchar_t* extra) {
 bool write_zone(const char* path8, const void* text, u32 len) {
     char ads[PATH_CAP];
     snprintf(ads, sizeof(ads), "%s:Zone.Identifier", path8);
-    return raw_write(ads, text, len);
+    for (u32 attempt = 0; attempt < 16; ++attempt) {
+        if (raw_write(ads, text, len)) return true;
+        const DWORD e = GetLastError();
+        if (e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION) return false;
+        Sleep(20);
+    }
+    return false;
 }
 bool write_zone_str(const char* path8, const char* text) { return write_zone(path8, text, (u32)strlen(text)); }
 }  // namespace

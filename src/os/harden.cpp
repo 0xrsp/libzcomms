@@ -86,13 +86,15 @@ static bool set_mitigations(u32 flags) {
     bool ok = true;
     if (flags & (HARDEN_NO_REMOTE_IMAGES | HARDEN_NO_LOW_LABEL_IMAGES | HARDEN_PREFER_SYSTEM32)) {
         PROCESS_MITIGATION_IMAGE_LOAD_POLICY img = {};
-        img.NoRemoteImages = (flags & HARDEN_NO_REMOTE_IMAGES) ? 1 : 0;
-        img.NoLowMandatoryLabelImages = (flags & HARDEN_NO_LOW_LABEL_IMAGES) ? 1 : 0;
-        img.PreferSystem32Images = (flags & HARDEN_PREFER_SYSTEM32) ? 1 : 0;
+        GetProcessMitigationPolicy(GetCurrentProcess(), ProcessImageLoadPolicy, &img, sizeof(img));
+        if (flags & HARDEN_NO_REMOTE_IMAGES) img.NoRemoteImages = 1;
+        if (flags & HARDEN_NO_LOW_LABEL_IMAGES) img.NoLowMandatoryLabelImages = 1;
+        if (flags & HARDEN_PREFER_SYSTEM32) img.PreferSystem32Images = 1;
         ok = SetProcessMitigationPolicy(ProcessImageLoadPolicy, &img, sizeof(img)) != 0;
     }
     if (flags & HARDEN_NO_EXTENSION_POINTS) {
         PROCESS_MITIGATION_EXTENSION_POINT_DISABLE_POLICY ext = {};
+        GetProcessMitigationPolicy(GetCurrentProcess(), ProcessExtensionPointDisablePolicy, &ext, sizeof(ext));
         ext.DisableExtensionPoints = 1;
         ok = SetProcessMitigationPolicy(ProcessExtensionPointDisablePolicy, &ext, sizeof(ext)) != 0 && ok;
     }

@@ -535,11 +535,12 @@ TEST(test_fuzz_dpi_changed, "fuzz: WM_DPICHANGED with arbitrary wp / lp (pointer
         if (h) DestroyWindow(h);
         return;
     }
-    const f32 own = GetDpiForWindow(h) / 96.0f;
     static const u32 DPIS[] = { 0, 1, 20, 47, 48, 72, 96, 120, 144, 168, 192, 288, 384, 960, 961, 4096, 65535 };
     static const f32 OLD[] = { 0.0f, -1.0f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 10.0f };
     for (u32 it = 0, n = fuzz_iters(500); it < n; ++it) {
         SetWindowPos(h, nullptr, -10000, -10000, 200, 150, SWP_NOZORDER | SWP_NOACTIVATE);
+        const UINT own_dpi = GetDpiForWindow(h);
+        const f32 own = (own_dpi ? own_dpi : 96u) / 96.0f;
         SetWindowLongPtrW(h, GWL_STYLE, (GetWindowLongPtrW(h, GWL_STYLE) & ~WS_MAXIMIZE) | (fuzz_chance(&r, 8) ? WS_MAXIMIZE : 0));
         const u32 dpi = fuzz_chance(&r, 4) ? (u32)fuzz_below(&r, 65536) : DPIS[fuzz_below(&r, ARRAY_COUNT(DPIS))];
         const uintptr_t wp = MAKEWPARAM(dpi, dpi) | (fuzz_chance(&r, 8) ? (uintptr_t)fuzz_next(&r) << 32 : 0);
@@ -611,22 +612,34 @@ LRESULT CALLBACK refuse_all_windows(int code, WPARAM wp, LPARAM lp) {
 }
 
 struct PickRun {
-    const PickOptions* o;
-    char* out;
+    PickOptions o;
+    PickFilter filters[20];
+    char* texts[64];
+    u32 nt;
+    char out[96];
     u32 cap;
     bool ok;
     u32 refused;
+    volatile LONG refs;
 };
+
+void pick_run_release(PickRun* pr) {
+    if (InterlockedDecrement(&pr->refs) == 0) {
+        for (u32 i = 0; i < pr->nt; ++i) free(pr->texts[i]);
+        free(pr);
+    }
+}
 
 DWORD WINAPI pick_run_refused(void* p) {
     PickRun* pr = (PickRun*)p;
     const HRESULT co = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     HHOOK hook = SetWindowsHookExW(WH_CBT, refuse_all_windows, nullptr, GetCurrentThreadId());
     t_refused = 0;
-    pr->ok = hook && pick_run(pr->o, pr->out, pr->cap);
+    pr->ok = hook && pick_run(&pr->o, pr->out, pr->cap);
     pr->refused = t_refused;
     if (hook) UnhookWindowsHookEx(hook);
     if (SUCCEEDED(co)) CoUninitialize();
+    pick_run_release(pr);
     return 0;
 }
 
@@ -663,45 +676,54 @@ u32 length_near(FuzzRng* r, u32 cap) {
 
 TEST(test_fuzz_dialog_options, "fuzz: dialog filters / names around their caps (dialog creation refused)") {
     FuzzRng r = fuzz_rng("fuzz: dialog options");
-    char* texts[64];
     for (u32 it = 0, n = fuzz_iters(24); it < n; ++it) {
-        u32 nt = 0;
-        PickFilter filters[20];
+        PickRun* pr = (PickRun*)calloc(1, sizeof(PickRun));
+        CHECK(pr != nullptr);
+        if (!pr) break;
+        pr->o = PickOptions();
         const u32 nf = fuzz_below(&r, 21);
         for (u32 i = 0; i < nf; ++i) {
-            filters[i].spec = fuzz_chance(&r, 10) ? nullptr : (texts[nt++] = random_text(&r, length_near(&r, 2048)));
-            filters[i].name = fuzz_chance(&r, 10) ? nullptr : (texts[nt++] = random_text(&r, length_near(&r, 96)));
+            pr->filters[i].spec = fuzz_chance(&r, 10) ? nullptr : (pr->texts[pr->nt++] = random_text(&r, length_near(&r, 2048)));
+            pr->filters[i].name = fuzz_chance(&r, 10) ? nullptr : (pr->texts[pr->nt++] = random_text(&r, length_near(&r, 96)));
         }
-        PickOptions o;
         static const u8 KINDS[] = { PICK_FOLDER, PICK_EXE, PICK_FILES, PICK_FILE, PICK_SAVE, 7, 255 };
-        o.kind = KINDS[fuzz_below(&r, ARRAY_COUNT(KINDS))];
-        o.title = fuzz_chance(&r, 4) ? nullptr : (texts[nt++] = random_text(&r, length_near(&r, 256)));
-        o.file_name = fuzz_chance(&r, 4) ? nullptr : (texts[nt++] = random_text(&r, length_near(&r, 512)));
-        o.default_ext = fuzz_chance(&r, 4) ? nullptr : (texts[nt++] = random_text(&r, length_near(&r, 32)));
-        o.initial_dir = fuzz_chance(&r, 4) ? nullptr : (texts[nt++] = random_text(&r, length_near(&r, PATH_CAP)));
-        o.filters = nf ? filters : (fuzz_chance(&r, 2) ? nullptr : filters);
-        o.filter_count = nf;
-        o.all_files = fuzz_chance(&r, 2);
+        const u8 kind = KINDS[fuzz_below(&r, ARRAY_COUNT(KINDS))];
+        pr->o.kind = kind;
+        pr->o.title = fuzz_chance(&r, 4) ? nullptr : (pr->texts[pr->nt++] = random_text(&r, length_near(&r, 256)));
+        pr->o.file_name = fuzz_chance(&r, 4) ? nullptr : (pr->texts[pr->nt++] = random_text(&r, length_near(&r, 512)));
+        pr->o.default_ext = fuzz_chance(&r, 4) ? nullptr : (pr->texts[pr->nt++] = random_text(&r, length_near(&r, 32)));
+        pr->o.initial_dir = fuzz_chance(&r, 4) ? nullptr : (pr->texts[pr->nt++] = random_text(&r, length_near(&r, PATH_CAP)));
+        pr->o.filters = nf ? pr->filters : (fuzz_chance(&r, 2) ? nullptr : pr->filters);
+        pr->o.filter_count = nf;
+        pr->o.all_files = fuzz_chance(&r, 2);
 
-        char out[96];
-        memset(out, GUARD_BYTE, sizeof(out));
-        PickRun pr = { &o, out, 1 + fuzz_below(&r, 64), true, 0 };
+        memset(pr->out, GUARD_BYTE, sizeof(pr->out));
+        const u32 cap = 1 + fuzz_below(&r, 64);
+        pr->cap = cap;
+        pr->ok = true;
+        pr->refs = 2;
         DWORD tid = 0;
-        HANDLE t = CreateThread(nullptr, 0, pick_run_refused, &pr, 0, &tid);
+        HANDLE t = CreateThread(nullptr, 0, pick_run_refused, pr, 0, &tid);
         CHECK(t != nullptr);
-        if (t) {
-            const bool finished = WaitForSingleObject(t, 20000) == WAIT_OBJECT_0;
-            if (!finished) {
-                EnumThreadWindows(tid, post_close, 0);
-                WaitForSingleObject(t, 10000);
-            }
-            CloseHandle(t);
-            FUZZ_CHECK(finished, it, &o.kind, 1);
+        if (!t) {
+            pr->refs = 1;
+            pick_run_release(pr);
+            continue;
         }
-        FUZZ_CHECK(!pr.ok && out[0] == 0 && pr.refused > 0, it, &o.kind, 1);
-        bool guard = true;
-        for (u32 i = pr.cap; i < sizeof(out); ++i) guard &= (u8)out[i] == GUARD_BYTE;
-        FUZZ_CHECK(guard, it, &pr.cap, sizeof(pr.cap));
-        for (u32 i = 0; i < nt; ++i) free(texts[i]);
+        const bool finished = WaitForSingleObject(t, 20000) == WAIT_OBJECT_0;
+        bool joined = finished;
+        if (!finished) {
+            EnumThreadWindows(tid, post_close, 0);
+            joined = WaitForSingleObject(t, 10000) == WAIT_OBJECT_0;
+        }
+        CloseHandle(t);
+        FUZZ_CHECK(finished, it, &kind, 1);
+        if (joined) {
+            FUZZ_CHECK(!pr->ok && pr->out[0] == 0 && pr->refused > 0, it, &kind, 1);
+            bool guard = true;
+            for (u32 i = cap; i < sizeof(pr->out); ++i) guard &= (u8)pr->out[i] == GUARD_BYTE;
+            FUZZ_CHECK(guard, it, &cap, sizeof(cap));
+        }
+        pick_run_release(pr);
     }
 }

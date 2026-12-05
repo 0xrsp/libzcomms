@@ -226,10 +226,15 @@ TEST(test_sec_net_redirect, "net sec: credentials never follow a redirect to ano
         LeaveCriticalSection(&a.cs);
 
         // Another site without credentials (web fetch): followed as before.
+        EnterCriticalSection(&b.cs);
         const u32 b_lands = b.lands;
+        LeaveCriticalSection(&b.cs);
         CHECK(rd_get(&a, "/go-cross", "Accept: text/html\r\n", &body, &res));
         CHECKF(res.status == 200 && body.count == 6, "status %u error %s", res.status, res.error);
-        CHECK(b.lands == b_lands + 1);
+        EnterCriticalSection(&b.cs);
+        const u32 b_lands_after = b.lands;
+        LeaveCriticalSection(&b.cs);
+        CHECK(b_lands_after == b_lands + 1);
         vec_free(&body);
     }
     rd_stop(&a);
