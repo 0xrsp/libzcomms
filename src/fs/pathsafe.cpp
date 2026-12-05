@@ -107,24 +107,36 @@ bool path_abs_safe(const char* path) {
     return true;
 }
 
-bool path_opens_as_program(const char* path) {
-    if (!path || !path[0]) return true;
-    const u32 len = (u32)strlen(path);
-    if (path[len - 1] == '.' || path[len - 1] == ' ' || path[len - 1] == '\\' || path[len - 1] == '/') return true;
+// The '.' starting the extension of the last component of `path` (null: none, or nothing after the '.').
+static const char* ext_dot(const char* path) {
     const char* name = path;
     for (const char* p = path; *p; ++p)
         if (*p == '\\' || *p == '/' || *p == ':') name = p + 1;
     const char* dot = strrchr(name, '.');
-    if (!dot || !dot[1]) return true;
+    return dot && dot[1] ? dot : nullptr;
+}
+
+bool path_opens_as_program(const char* path) {
+    if (!path || !path[0]) return true;
+    const u32 len = (u32)strlen(path);
+    if (path[len - 1] == '.' || path[len - 1] == ' ' || path[len - 1] == '\\' || path[len - 1] == '/') return true;
+    const char* dot = ext_dot(path);
+    if (!dot) return true;
+    // Includes types whose handler runs code although AssocIsDangerous says no: Git for Windows maps .sh to
+    // git-bash, Python launchers, AutoHotkey / AutoIt, Windows Sandbox configs, Office add-ins and the legacy Office
+    // formats (macros without an "m" in the extension), Office web queries / SYLK.
     static const char* const k_runs[] = {
         "exe", "com", "bat", "cmd", "ps1", "psm1", "psd1", "ps1xml", "vbs", "vbe", "js", "jse", "wsf", "wsh", "ws",
         "msc", "msi", "msp", "mst", "scr", "pif", "lnk", "url", "hta", "cpl", "jar", "reg", "application", "appref-ms",
-        "gadget", "library-ms", "search-ms", "searchconnector-ms", "settingcontent-ms", "diagcab", "chm", "inf", "scf",
-        "website", "xll", "py", "pyw", "pyz", "pyc", "rb", "pl", "appx", "msix", "appxbundle", "msixbundle",
+        "gadget", "library-ms", "search-ms", "searchconnector-ms", "settingcontent-ms", "diagcab", "diagpkg",
+        "diagcfg", "chm", "inf", "scf", "website", "xll", "py", "pyw", "pyz", "pyzw", "pyc", "pyo", "rb", "pl", "sh",
+        "bash", "zsh", "ksh", "csh", "ahk", "au3", "wsb", "vsto", "vsix", "appx", "msix", "appxbundle", "msixbundle",
         "appinstaller", "iso", "img", "vhd", "vhdx", "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam",
-        "ppsm", "sldm", "accde", "mde", "sys", "dll", "ocx", "drv", "shb", "shs", "xbap", "mcl", "theme", "themepack",
-        "desktopthemepack", "msh", "msh1", "msh2", "mshxml", "msh1xml", "msh2xml", "plg", "printerexport", "pssc",
-        "rdp", "cer", "crt", "der", "partial", "ins", "isp", "its", "jnlp", "ade", "adp", "ksh", "sct", "wcx", "wpc",
+        "ppsm", "sldm", "doc", "dot", "xls", "xlt", "xla", "xlw", "xlsb", "ppt", "pot", "pps", "ppa", "slk", "iqy",
+        "dqy", "rqy", "one", "onepkg", "accde", "mde", "sys", "dll", "ocx", "drv", "shb", "shs", "xbap", "mcl",
+        "theme", "themepack", "deskthemepack", "msh", "msh1", "msh2", "mshxml", "msh1xml", "msh2xml", "plg",
+        "printerexport", "pssc", "rdp", "cer", "crt", "der", "partial", "ins", "isp", "its", "jnlp", "ade", "adp",
+        "sct", "wcx", "wpc", "wsc", "psc1", "php", "lua", "tcl", "hlp", "mda", "ax",
     };
     const char* ext = dot + 1;
     const u32 el = (u32)strlen(ext);
@@ -135,6 +147,43 @@ bool path_opens_as_program(const char* path) {
     wchar_t w[64];
     if (el + 2 >= ARRAY_COUNT(w) || !wide_from_utf8(w, ARRAY_COUNT(w), dot)) return true;
     return AssocIsDangerous(w) != FALSE;
+}
+
+bool path_plain_document(const char* path) {
+    if (path_opens_as_program(path)) return false;
+    static const char* const k_plain[] = {
+        "txt", "text", "md", "markdown", "json", "jsonc", "yaml", "yml", "toml", "ini", "cfg", "conf", "log",
+        "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff", "pdf",
+    };
+    const char* ext = ext_dot(path) + 1;
+    const u32 el = (u32)strlen(ext);
+    for (const char* r : k_plain)
+        if (span_ieq(ext, el, r)) return true;
+    return false;
+}
+
+bool path_ok_for_program(const char* program, const char* path) {
+    if (!program || !path) return false;
+    const char* base = program;
+    for (const char* p = program; *p; ++p)
+        if (*p == '\\' || *p == '/' || *p == ':') base = p + 1;
+    u32 n = (u32)strlen(base);
+    while (n && (base[n - 1] == '.' || base[n - 1] == ' ')) --n;
+    if (n > 4 && span_ieq(base + n - 4, 4, ".exe")) n -= 4;
+    static const char* const k_reparse[] = {
+        "cmd", "powershell", "powershell_ise", "pwsh", "wsl", "bash", "sh", "zsh", "git-bash", "wt",
+        "windowsterminal", "conhost",
+    };
+    bool reparses = false;
+    for (const char* r : k_reparse)
+        if (span_ieq(base, n, r)) reparses = true;
+    if (!reparses) return true;
+    for (const u8* p = (const u8*)path; *p; ++p) {
+        if (*p < 0x20 || *p == 0x7F || strchr("&|<>^%!;$`'\"(){},@#", *p)) return false;
+        // U+2018..U+201F: PowerShell treats the curly single / double quotes like ' and "
+        if (p[0] == 0xE2 && p[1] == 0x80 && p[2] >= 0x98 && p[2] <= 0x9F) return false;
+    }
+    return true;
 }
 
 bool url_web_safe(const char* url) {

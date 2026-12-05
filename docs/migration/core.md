@@ -8,7 +8,7 @@ Mechanical for every app: delete `src/core/<x>.{h,cpp}` for each module below, r
 | `zc/types.h` | `core/types.h` | all four |
 | `zc/vec.h` | `core/vec.h` | all four |
 | `zc/arena.h` | `core/arena.{h,cpp}` | peregrine, ADE, LW (byte-identical) |
-| `zc/hashmap.h` | `core/hashmap.{h,cpp}` (`HashMap`, `hm_*`, `hash64`, `hash64_str`) | peregrine, LW (identical) |
+| `zc/hashmap.h` | `core/hashmap.{h,cpp}` (`HashMap`, `hm_*`, `hash64`, `hash64_str`) | peregrine, LW (LW's seeded version, below) |
 | `zc/strpool.h` | `core/strpool.{h,cpp}` | peregrine, LW (identical), ADE (38-line variant) |
 | `zc/sort.h` | `core/sort.{h,cpp}` | peregrine, LW (identical) |
 | `zc/timer.h` | `core/timer.{h,cpp}` | all four |
@@ -31,6 +31,15 @@ Mechanical for every app: delete `src/core/<x>.{h,cpp}` for each module below, r
 - Union: peregrine/LW's `vec_push(v, x)` (fast path + zeroing struct padding before the copy) and `vec_unique`,
   plus ADE/SWT's `vec_append`. **ADE / SWT**: `vec_push(v, x)` now also zeroes padding bytes of padded structs
   before assigning — no visible change (values identical), only deterministic padding.
+
+### hashmap.h
+- LW's version (as of its commit 34ceb4a): the slot function mixes the key with a per-process seed (`mix64` of
+  QueryPerformanceCounter, process id, a stack address and GetTickCount64; function-local static, so maps used by
+  static initializers work too). Hash-flooding hardening: keys a hostile input chose offline (hashes of names / shas)
+  can no longer be precomputed to pile into one probe run. **peregrine** (fixed multiplicative slot): the slot order
+  inside `keys` / `vals` now differs per process; `hm_put` / `hm_get` / `hm_remove` results are unchanged and no app
+  iterates the storage outside `hashmap.cpp`, so there is no visible change. `hash64` / `hash64_str` are unchanged
+  (unseeded, stable across runs).
 
 ### timer.h
 - peregrine/LW API: `timer_ticks()`, `timer_tick_seconds()`, inline `timer_now()`. **ADE / SWT** used only
