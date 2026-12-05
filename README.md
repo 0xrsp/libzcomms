@@ -71,6 +71,15 @@ build/release/zc-example-hello.exe
 Both presets build warning-free at `/W4`. Tests use loopback / named pipes only, write only under their temp folder
 and never start an elevated process.
 
+Fuzz tests (labels `fuzz: ...`, helpers in `tests/fuzz.h`) run with every test run on a small, deterministic
+budget. For a longer soak, raise the iteration multiplier and vary the seed:
+
+```sh
+ZC_FUZZ_ITERS=100 ZC_FUZZ_SEED=0x1234 build/release/zcomms-tests.exe fuzz
+```
+
+A failing fuzz check prints the seed, iteration and input so it can be replayed or turned into a regression test.
+
 ## Migrating an app
 
 Names match what the apps already use (`arena_init`, `Vec`, `json_parse`, `proc_run`, ...), so a

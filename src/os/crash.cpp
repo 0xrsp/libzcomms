@@ -1357,6 +1357,10 @@ void crash_breadcrumb_always(const char* tag, const char* fmt, ...) {
 
 void crash_context_set_always(const char* key, const char* val) {
     if (!key || !key[0]) return;
+    // Slots hold the key truncated: compare that form, or a long key would take a new slot on every set.
+    char k[sizeof(s_ctx_slots[0].key)];
+    strncpy_s(k, key, _TRUNCATE);
+    key = k;
     while (s_ctx_lock.exchange(1, std::memory_order_acquire) != 0) YieldProcessor();
     u32 free_idx = CRASH_MAX_CTX;
     for (u32 i = 0; i < CRASH_MAX_CTX; ++i) {

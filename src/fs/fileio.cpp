@@ -36,7 +36,9 @@ bool path_wide_long(const char* path8, wchar_t* out, u32 cap) {
     bool ok = got > 0 && got < need;
     if (ok) {
         const bool drive = full[0] && full[1] == L':' && full[2] == L'\\';
-        const bool unc = full[0] == L'\\' && full[1] == L'\\' && full[2] != L'?' && full[2] != L'.';
+        // "\\server\..." but not a device path "\\?\" / "\\.\" (a server name may start with '?' or '.').
+        const bool device = (full[2] == L'?' || full[2] == L'.') && full[3] == L'\\';
+        const bool unc = full[0] == L'\\' && full[1] == L'\\' && full[2] && !device;
         const wchar_t* prefix = drive ? L"\\\\?\\" : unc ? L"\\\\?\\UNC\\" : L"";
         const wchar_t* rest = unc ? full + 2 : full;
         ok = _snwprintf_s(out, cap, _TRUNCATE, L"%s%s", prefix, rest) >= 0;
@@ -134,8 +136,12 @@ char* file_read_all(const char* path8, u64 max, u32* len) {
     if (GetFileSizeEx(f, &size) && size.QuadPart >= 0 && (u64)size.QuadPart <= max) {
         const u32 n = (u32)size.QuadPart;
         buf = (char*)malloc((size_t)n + 1);
-        if (buf) {
-            const u32 got = read_upto(f, buf, n, nullptr);
+        bool error = false;
+        const u32 got = buf ? read_upto(f, buf, n, &error) : 0;
+        if (error) {                // e.g. a locked byte range: unreadable, never a partial buffer
+            free(buf);
+            buf = nullptr;
+        } else if (buf) {
             buf[got] = 0;           // a file that shrank while reading: whatever was read
             if (len) *len = got;
         }

@@ -124,3 +124,5 @@ Nothing in this area today.
   key or section name into spaces, like values already were, so a name can't inject a `[Section]` or `Key=Value`
   line. Constant names (every current app) are written byte for byte as before.
 - **base64**: `base64_encode` leaves `out` as `""` (not the old contents) when it fails.
+- **ini**: `ini_parse_i64` accepts `-9223372036854775808` (`INT64_MIN`, which `ini_put_i64` writes for it); before,
+  that value read back as "malformed" (`ini_get_i64` returned `def`). Every other input parses as before.

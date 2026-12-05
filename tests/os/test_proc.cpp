@@ -47,7 +47,8 @@ TEST_EARLY(os_proc_helper) {
         out_raw(STD_ERROR_HANDLE, t, (u32)strlen(t));
         return _wtoi(argv[3]);
     }
-    if (!wcscmp(mode, L"--zc-os-sleep") && argc >= 3) {
+    if ((!wcscmp(mode, L"--zc-os-sleep") || !wcscmp(mode, L"--zc-os-ready-sleep")) && argc >= 3) {
+        if (!wcscmp(mode, L"--zc-os-ready-sleep")) out_raw(STD_OUTPUT_HANDLE, "ready\n", 6);     // "I run"
         Sleep((DWORD)_wtoi(argv[2]));
         return 0;
     }
@@ -407,8 +408,8 @@ TEST(test_os_proc_stdin, "os/proc: stdin pipe and output callback") {
     vec_free(&cmd);
 }
 
-static void sleeper_cmdline(Vec<char>* cmd, u32 ms) {
-    // cmd -> this exe (grandchild) sleeping `ms` unless the job kills it.
+static void sleeper_cmdline(Vec<char>* cmd, u32 ms, bool ready = false) {
+    // cmd -> this exe (grandchild) sleeping `ms` unless the job kills it (`ready`: it prints "ready" first).
     char comspec[512], sleep[32];
     str_expand_env(comspec, sizeof(comspec), "%ComSpec%");
     snprintf(sleep, sizeof(sleep), "%u", ms);
@@ -416,7 +417,7 @@ static void sleeper_cmdline(Vec<char>* cmd, u32 ms) {
     buf_append(cmd, " /d /c ", 7);
     Vec<char> inner = {};
     cmdline_arg(&inner, self_exe8());
-    cmdline_arg(&inner, "--zc-os-sleep");
+    cmdline_arg(&inner, ready ? "--zc-os-ready-sleep" : "--zc-os-sleep");
     cmdline_arg(&inner, sleep);
     buf_append(cmd, inner.data, inner.count);
     vec_free(&inner);
@@ -445,7 +446,7 @@ TEST(test_os_proc_kill_tree, "os/proc: tree kill through the job") {
 
 TEST(test_os_proc_no_job, "os/proc: PROC_NO_JOB kills only the child") {
     Vec<char> cmd = {};
-    sleeper_cmdline(&cmd, 1500);
+    sleeper_cmdline(&cmd, 2000, true);
     ProcOpts o = {};
     o.cmdline = cmd.data;
     o.flags = PROC_NO_JOB;
@@ -453,13 +454,21 @@ TEST(test_os_proc_no_job, "os/proc: PROC_NO_JOB kills only the child") {
     char err[256];
     CHECKF(proc_spawn(&p, &o, err, sizeof(err)), "spawn: %s", err);
     CHECK(p.job == nullptr);
+    // Kill cmd only once the grandchild runs (and holds the pipe); under load it can take a while to start.
+    Vec<char> out = {};
+    for (u32 i = 0; i < 500 && !(out.count && strstr(out.data, "ready")); ++i) {
+        proc_take(&p, &out);
+        if (!(out.count && strstr(out.data, "ready"))) Sleep(20);
+    }
+    CHECK(out.count && strstr(out.data, "ready"));
+    vec_free(&out);
     i32 code = 0;
-    CHECK(!proc_wait(&p, 200, &code));
+    CHECK(!proc_wait(&p, 0, &code));
     proc_kill(&p);
     CHECK(proc_wait(&p, 5000, &code));
     // The grandchild still holds the pipe until its sleep ends.
     CHECK(!proc_wait_output(&p, 200));
-    CHECK(proc_wait_output(&p, 10000));
+    CHECK(proc_wait_output(&p, 15000));
     proc_close(&p);
     vec_free(&cmd);
 }

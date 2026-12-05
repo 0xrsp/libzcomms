@@ -338,6 +338,7 @@ struct RunCtx {
     ProcResult* r;
     std::atomic<bool> over;     // stdout passed max_stdout / out of memory: missing output must not look complete
     bool out_cut, err_cut;
+    u64 out_total;              // stdout bytes read (out holds fewer with stdout_keep)
 };
 struct StdinWriter {
     HANDLE pipe;
@@ -362,7 +363,8 @@ static void run_on_out(void* user, const char* s, u32 n) {
         return;
     }
     if (o->on_out) o->on_out(o->user, s, n);
-    if (o->max_stdout && c->r->out.count > o->max_stdout) c->over.store(true);     // the caller kills the tree
+    c->out_total += n;
+    if (o->max_stdout && c->out_total > o->max_stdout) c->over.store(true);       // the caller kills the tree
 }
 
 static void run_on_err(void* user, const char* s, u32 n) {

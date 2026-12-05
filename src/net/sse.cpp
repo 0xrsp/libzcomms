@@ -87,9 +87,18 @@ static void process_line(SseParser* p, const char* s, u32 n, SseFn fn, void* use
 
 void sse_feed(SseParser* p, const char* b, u32 len, SseFn fn, void* user) {
     u32 i = 0;
-    if (!p->started && len) {
-        p->started = true;
-        if (len >= 3 && (u8)b[0] == 0xEF && (u8)b[1] == 0xBB && (u8)b[2] == 0xBF) i = 3;
+    if (!p->started) {
+        // A UTF-8 BOM at the very start is skipped however the chunks split it: its bytes so far wait in `line`.
+        static const u8 BOM[3] = { 0xEF, 0xBB, 0xBF };
+        while (i < len && p->line.count < 3 && (u8)b[i] == BOM[p->line.count] && vec_push(&p->line, b[i])) ++i;
+        if (p->line.count == 3) {
+            p->line.count = 0;
+            p->started = true;
+        } else if (i < len) {
+            p->started = true;      // not a BOM: the bytes kept are the start of the first line
+        } else {
+            return;
+        }
     }
     if (p->skip_lf && i < len) {
         if (b[i] == '\n') ++i;

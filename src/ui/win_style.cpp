@@ -163,7 +163,7 @@ static const RECT* readable_rect(LPARAM lp) {
 // when maximized (Windows places it).
 static const RECT* dpi_suggested_rect(HWND hwnd, LPARAM lp, f32 old_scale, f32 new_scale, RECT* own) {
     if (const RECT* r = readable_rect(lp)) {
-        const LONG w = r->right - r->left, h = r->bottom - r->top;
+        const i64 w = (i64)r->right - r->left, h = (i64)r->bottom - r->top;     // any bytes: no signed overflow
         if (w > 0 && h > 0 && w < 65536 && h < 65536 && MonitorFromRect(r, MONITOR_DEFAULTTONULL)) return r;
     }
     if (IsZoomed(hwnd) || !GetWindowRect(hwnd, own) || old_scale <= 0.0f) return nullptr;

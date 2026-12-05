@@ -99,7 +99,12 @@ on it):
   U+FFFD and then that character (it used to swallow the character).
 - **vec.h / json.h / strpool.h**: `vec_append`, `buf_append` and `strpool_add` / `strpool_intern` accept a source
   inside their own storage (`strpool_intern(p, strpool_get(p, x))`, `buf_append(b, b->data + i, n)`): it used to be
-  read after the reallocation freed it.
+  read after the reallocation freed it. Same for `buf_printf` arguments that point into `b` when the output is 512
+  bytes or more (now formatted into a scratch block, then appended).
+- **arena.h**: `arena_push_raw` aligns the address, not the offset from `base` (only 64 KiB-aligned), so alignments
+  above 64 KiB are honoured; results for alignments up to 64 KiB are unchanged.
+- **str.h**: `utf8_from_wide` / `wide_from_utf8` with a `cap` above `INT_MAX` work (the cap was cast to a negative
+  `int` and the conversion failed), like the `_trunc` variants.
 - **str.h**: `utf8_from_wide_trunc` / `wide_from_utf8_trunc` leave `out` NUL-terminated on every failure path and
   never copy more than the converted text. `path_is_network` is also true for `\??\...` (NT prefix that Win32 file
   APIs pass through, e.g. `\??\UNC\host\share`).

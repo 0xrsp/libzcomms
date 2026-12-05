@@ -50,6 +50,8 @@ Changes for every app (security fixes, no option):
 |---|---|---|
 | `exe` + `args` naming a `.bat` / `.cmd` (`PROC_SEARCH_PATH` / `PROC_SEARCH_LEGACY`): arguments quoted for the CRT only, so cmd.exe, which re-parses a batch file's command line, ran `x&calc` as a second command, broke out of quotes at `\"` and expanded `%VAR%` / `!VAR!` | started as `%SystemRoot%\System32\cmd.exe /s /c "<line>"` (`/s` strips exactly the outer quote pair; the implicit `cmd /c` of CreateProcessW strips the first and last quote of a line that starts with one, which moved an operator out of its quotes whenever the batch path was quoted). The batch path is always quoted; an argument with `& \| < > ^ ( )` is always quoted; one with `"`, `%`, `!`, CR or LF (in an argument or the batch path) is refused (`... can't be passed to a batch file ...`, nothing started). Trailing dots / spaces (`x.cmd.`) count as a batch file. `.exe` programs and prebuilt `cmdline`s are unchanged | build `cmdline` yourself (escaped for cmd.exe, e.g. through `cmd.exe /d /c`) |
 | an `env` override that couldn't be converted (out of memory) was skipped: the inherited value (a secret the override removed) reached the child | the spawn fails (`out of memory`) | — |
+| `PROC_SEARCH_PATH` / `PROC_SEARCH_LEGACY` lookups (`SearchPathW`) reported a directory as the program (`..`, `.`, a folder on PATH named like the tool) | only files are found ("<name> not found") | — |
+| `proc_run` with `stdout_keep` and `max_stdout`: the limit compared the kept bytes (at most `stdout_keep`), so it never triggered | the limit counts every stdout byte read, as documented | — |
 
 ### lw-github-gui
 
@@ -229,6 +231,7 @@ static void pg_crash_ram_line(char* out, u32 cap) {
 | user32 loaded with the default search | `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` (normally already loaded) | — |
 | report files (.txt, .dmp, latest.txt) inherit the folder's permissions (`<exe_dir>\crashes` is often readable by every local user; the minidump holds memory, the report the command line) | protected DACL: this user, SYSTEM, Administrators only (falls back to the folder's permissions when the volume refuses a DACL) | `shared_files = true` |
 | `.dmp` opened with `CREATE_ALWAYS` (overwrote / followed an existing file of that name) | `CREATE_NEW` like the `.txt` (an existing file: no dump) | — |
+| `crash_context_set_always` with a key over 31 bytes: compared untruncated with the stored (truncated) key, so every set took a new slot (table filled, stale values reported, never removed) | keys compare as stored (first 31 bytes) | — |
 
 Hooks run on the writer thread inside the crash and are SEH-guarded. With `/guard:cf`, a call through a null /
 invalid function pointer is a CFG fail-fast (0xC0000409) that no unhandled-exception filter sees (no report) — same

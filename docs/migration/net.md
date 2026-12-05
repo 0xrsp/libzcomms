@@ -109,6 +109,14 @@ Behaviour differences (no option; deliberate fixes):
   object keys by length: a key with `\u0000` is kept whole instead of being cut at the NUL.
 - `lines_feed` with `LINES_TRUNCATE_LONG` and a `max` lowered below the bytes already buffered (mid-line) no longer
   under-flows the cut length; SSE marks an event dropped when a line can't be buffered (out of memory).
+- The HTTP client fails a response whose body ends (the server closed) before its `Content-Length`
+  (`ERROR_WINHTTP_CONNECTION_ERROR`, "the response ended after N of M body bytes"); WinHTTP reported such a cut body
+  as complete. Not checked for HEAD, 1xx / 204 / 304, chunked or compressed bodies.
+- A status line whose code isn't 100..999 ("000", "024") fails with `ERROR_WINHTTP_INVALID_SERVER_RESPONSE` before
+  `on_response` (WinHTTP accepted it: a "successful" call with status 0).
+- `max_response_bytes`: `HttpResult.bytes` counts only delivered bytes (it included the read that overflowed the cap).
+- `sse_feed` skips the UTF-8 BOM at the start of a stream however the chunks split it; ADE's copy only recognized it
+  when the first chunk held all three bytes (a stream arriving 1-2 bytes at a time lost its first line).
 
 ## peregrine-decomp
 

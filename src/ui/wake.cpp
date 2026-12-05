@@ -41,7 +41,7 @@ f64 wake_earliest(f64 a, f64 b) { return a == 0.0 ? b : b == 0.0 ? a : (a < b ? 
 
 u32 wake_timeout_ms(f64 deadline, f64 now) {
     if (deadline == 0.0) return INFINITE;
-    if (deadline <= now) return 0;
+    if (!(deadline > now)) return 0;       // also NaN (never converted to an integer)
     const f64 ms = ceil((deadline - now) * 1000.0);
     return ms >= 4294967294.0 ? INFINITE - 1 : (u32)ms;
 }

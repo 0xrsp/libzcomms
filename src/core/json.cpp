@@ -27,9 +27,14 @@ void buf_printf(Vec<char>* b, const char* fmt, ...) {
     const int n = vsnprintf(small, sizeof(small), fmt, ap);
     if (n > 0 && n < (int)sizeof(small)) {
         buf_append(b, small, (u32)n);
-    } else if (n > 0 && (u32)n < 0xFFFFFFFFu - b->count && vec_reserve(b, b->count + (u32)n + 1)) {
-        vsnprintf(b->data + b->count, (size_t)n + 1, fmt, ap2);
-        b->count += (u32)n;
+    } else if (n > 0 && (u32)n < 0xFFFFFFFFu - b->count) {
+        // Formatted into a scratch block, not straight into b: an argument may point into b (growing b frees it).
+        char* tmp = (char*)malloc((size_t)n + 1);
+        if (tmp) {
+            vsnprintf(tmp, (size_t)n + 1, fmt, ap2);
+            buf_append(b, tmp, (u32)n);
+            free(tmp);
+        }
     }
     va_end(ap2);
     va_end(ap);
