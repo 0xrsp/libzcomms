@@ -5,7 +5,7 @@ project(libzcomms LANGUAGES C CXX)
 #     add_subdirectory(third_party/libzcomms)
 #     target_link_libraries(app PRIVATE zcomms)          # every non-UI area
 #     target_link_libraries(gui PRIVATE zc_ui)           # Win32 + D3D11 + ImGui app shell (optional)
-# Each area is its own static library (zc_core, zc_text, zc_fs, zc_os, zc_term, zc_pty, zc_net, zc_ui), so an app links only what
+# Each area is its own static library (zc_core, zc_text, zc_fs, zc_os, zc_net, zc_ui), so an app links only what
 # it uses. Headers: include/zc/*.h, included as "zc/<name>.h".
 
 if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
@@ -55,14 +55,12 @@ zc_area(core SYSLIBS kernel32 bcrypt)
 zc_area(text DEPS zc_core)                                              # pure: no <windows.h>
 zc_area(fs   DEPS zc_text zc_core SYSLIBS advapi32 shell32 ole32 shlwapi)
 zc_area(os   DEPS zc_core SYSLIBS advapi32 shell32 ole32 bcrypt dbghelp)
-zc_area(term DEPS zc_core)                                              # pure: no <windows.h>
-zc_area(pty  DEPS zc_core SYSLIBS advapi32 shell32 ole32)
 zc_area(net  DEPS zc_core SYSLIBS winhttp ws2_32 bcrypt crypt32 advapi32)
 
 # Everything that isn't UI.
 add_library(zcomms INTERFACE)
 add_library(zcomms::zcomms ALIAS zcomms)
-foreach(area core text fs os term pty net)
+foreach(area core text fs os net)
     if(TARGET zc_${area})
         target_link_libraries(zcomms INTERFACE zc_${area})
     endif()
@@ -96,7 +94,7 @@ if(ZCOMMS_TESTS)
     # One test exe per area (zc-<area>-tests: tests/<area>/*.cpp) plus zcomms-tests with all of them.
     set(all_test_srcs)
     set(all_test_libs)
-    foreach(area core text fs os term pty net ui)
+    foreach(area core text fs os net ui)
         if(NOT TARGET zc_${area})
             continue()
         endif()

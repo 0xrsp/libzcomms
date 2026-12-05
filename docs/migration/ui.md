@@ -2,7 +2,7 @@
 
 `zc_ui` (static library, links `zc_core` + `imgui` + d3d11 dxgi dwmapi windowscodecs comdlg32 shell32 ole32 uuid)
 replaces the shared half of each app's `src/app/main_gui.cpp` and the generic parts of `theme.cpp`, `hotkeys.cpp`,
-`term_view.cpp`, `folder_pick.cpp` and `box_glyphs.*`. It is layered: every header below is usable alone, so an app
+`term_view.cpp` and `folder_pick.cpp`. It is layered: every header below is usable alone, so an app
 can adopt one piece at a time and keep its own frame loop. `zc/app.h` is an optional all-in-one shell for new apps.
 
 | Header | Replaces |
@@ -17,7 +17,6 @@ can adopt one piece at a time and keep its own frame loop. `zc/app.h` is an opti
 | `zc/fonts.h` | `sharp_config`, `MappedFont` / `map_font`, `add_file_font`, `add_embedded_font` / `add_embedded_inter` / `load_embedded_font` / `load_resource_font` / `load_system_font`, SWT `FALLBACKS` + `add_fallbacks`, `FontSizeBase` rounding and `theme_font_size` |
 | `zc/colors.h` | `rgb`, `mix` / `theme_mix`, `alpha`, `luminance`, `contrast`, `to_rgb`, peregrine's `on()` lambda (`contrast_pick`) |
 | `zc/chord.h` | peregrine / LW `key_name`, `chord_name`, `chord_parse` |
-| `zc/box_glyphs.h` | ADE / SWT `box_glyphs.{h,cpp}` (byte-identical code) |
 | `zc/app.h` | the whole shell, for new apps (see the end) |
 
 What stays in the apps: palettes / `ThemeDef` tables, `theme_apply_style`, theme mode state (`theme_set`,
@@ -175,11 +174,6 @@ ADE's on_primary fix-up → `contrast_pick(p.primary, p.surface, p.on_surface)`.
 `cmd_keys` / `hotkeys_dispatch` / the tables stay in the apps. SWT's VK-based `key_name(vk, buf, cap)` /
 `hotkey_name` are not replaced (different key space).
 
-### box_glyphs.h
-
-Identical code. ADE / SWT: delete `src/app/box_glyphs.{h,cpp}`, include `zc/box_glyphs.h`. Works with and without
-`IMGUI_USE_WCHAR32` (code points are `u32`).
-
 ## Per-app checklist
 
 **peregrine-decomp** (`main_gui.cpp`, `theme.cpp`, `hotkeys.cpp`): gfx.h (flags 0); win_style.h
@@ -195,21 +189,21 @@ fonts.h (zstd callback, `add_file_font(L"segoeui.ttf")` etc., `snap_font_size`);
 placement 1200 x 750 (or `--size`), resource fonts 101 / 102, `run_os_dialog` → `pick_run`. No WM_SETFOCUS fix,
 no ImGui wheel fix today: adding `win_wheel_mouse_pos` would be a (harmless) change, so leave it out to keep behaviour.
 
-**multi-acc-ade** (`main_gui.cpp`, `theme.cpp`, `term_view.cpp`, `folder_pick.*`, `box_glyphs.*`): gfx.h with
+**multi-acc-ade** (`main_gui.cpp`, `theme.cpp`, `term_view.cpp`, `folder_pick.*`): gfx.h with
 `D3D11_CREATE_DEVICE_BGRA_SUPPORT`; `style_title_bar(hwnd, dark, bg, fg)`; `is_user_input(msg, true)`;
 `win_dpi_changed(..., DPI_TRUST_PARAMS)`; `win_suppress_keymenu(wp, lp, false)`; `quiet_errors()`; wake.h; capture.h;
 clipboard.h (max_len 0); dialogs.h async with the same names (+ `folder_pick_set_owner`, `folder_pick_dispatch`);
-fonts.h (`FONT_REF_SIZE`, exclude ranges, icons via `add_first_file_font`); colors.h; box_glyphs.h. No placement
+fonts.h (`FONT_REF_SIZE`, exclude ranges, icons via `add_first_file_font`); colors.h. No placement
 (keeps CW_USEDEFAULT), no WM_KILLFOCUS / wheel / modifier fixes today (adopting them is a behaviour change: do it
 deliberately). Its custom caption (`WM_NCCALCSIZE` / `shell_hit_test`) stays.
 
-**sane-win-term** (`main_gui.cpp`, `theme.cpp`, `term_view.cpp`, `box_glyphs.*`): everything at the defaults
+**sane-win-term** (`main_gui.cpp`, `theme.cpp`, `term_view.cpp`): everything at the defaults
 (it is the newest): `create_device(&g, hwnd, 0)`; `style_title_bar(hwnd, dark, nullptr, nullptr)` +
 `set_class_background`; per-DPI icons; hardened `win_dpi_changed` + `win_is_forged_post`; `win_suppress_keymenu(wp,
 lp)`; `win_min_track_size(lp, 360, 200, chrome_scale())`; wake.h; capture.h; placement.h (1100 x 700, default min
 saved size, `show_maximized_inactive` via `PLACEMENT_SHOW_NOACTIVATE` + maximized); clipboard.h (`kPasteMax`);
 `pick_run` for the folder picker; fonts.h (`default_fallback_fonts`, `add_mono_font`, icons via
-`add_first_file_font({SegoeIcons, segmdl2}, false)`); colors.h; box_glyphs.h. `titlebar.cpp`, the input-trust layer
+`add_first_file_font({SegoeIcons, segmdl2}, false)`); colors.h. `titlebar.cpp`, the input-trust layer
 and key routing stay.
 
 ## zc/app.h (new apps)

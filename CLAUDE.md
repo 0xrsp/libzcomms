@@ -25,15 +25,13 @@ about one app. Per-app migration notes: [docs/MIGRATION.md](docs/MIGRATION.md) a
 | text | core | pure (no `<windows.h>`): UTF-8 decode/clean, base64, FNV hashes, ini |
 | fs | core, text | file I/O (read all, atomic write, mkdir -p), path safety, app folders, file trust |
 | os | core | child processes, crypto (bcrypt), jobs, crash reporter, process hardening, shell open |
-| term | core | pure VT terminal emulator (screen, parser, selection, input encoding) |
-| pty | core | ConPTY sessions, elevated broker, shell detection / profiles |
 | net | core | secure named pipes, line framing, JSON-RPC, MCP server core, WinHTTP client, SSE, URL |
 | ui | core, imgui | Win32 + D3D11 + ImGui app shell, fonts, colours, clipboard, dialogs, capture, chords |
 
 ## Rules
 
 - **Same names as the apps.** Types and functions keep the names the apps use today (`arena_init`, `Vec`,
-  `json_parse`, `term_feed`, ...) so migrating an app = delete its copy, include `zc/x.h` instead of `core/x.h`.
+  `json_parse`, `proc_run`, ...) so migrating an app = delete its copy, include `zc/x.h` instead of `core/x.h`.
   New API gets the area's prefix. No namespaces.
 - **No behaviour change for any app.** Where apps' copies differ, the library takes the newest / most hardened
   version as the default, and every behaviour an app depends on today stays reachable through an explicit option
@@ -55,7 +53,7 @@ about one app. Per-app migration notes: [docs/MIGRATION.md](docs/MIGRATION.md) a
   string doesn't fit (never act on a truncated path); `_trunc` variants are for display text. Fixed-size buffers are always bounds-checked.
 - Every byte from a child process, the network, a pipe or a file is untrusted: bounds-check while parsing;
   malformed input degrades with an error, never crashes or hangs.
-- `src/text` and `src/term` stay pure (no `<windows.h>`).
+- `src/text` stays pure (no `<windows.h>`).
 - ODR: types local to one `.cpp` go in an anonymous namespace; header types are unique library-wide.
 - Use Win32 APIs directly. No dependencies beyond Dear ImGui and the Windows SDK.
 - Clean, readable code: short files per area, clear names, comments only where intent isn't obvious.

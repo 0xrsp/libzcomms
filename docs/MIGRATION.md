@@ -8,7 +8,7 @@ delete-and-include change that keeps the app's behaviour (the area docs list the
 ```cmake
 # CMakeLists.txt, after the app's own `imgui` target (the library then uses it instead of its vendored copy)
 add_subdirectory(third_party/libzcomms EXCLUDE_FROM_ALL)
-target_link_libraries(<app>_core PUBLIC zcomms)   # or only the areas it uses: zc_core zc_term ...
+target_link_libraries(<app>_core PUBLIC zcomms)   # or only the areas it uses: zc_core zc_net ...
 target_link_libraries(<app-gui> PRIVATE zc_ui)    # optional
 ```
 
@@ -23,19 +23,15 @@ base64 / FNV / random copies, tests) come on top.
 | App | Areas | Removed source files (≈ lines) | Area docs, in order |
 |---|---|---|---|
 | peregrine-decomp | core, os (crypto, jobs, crash, proc), net (pipe host / bridge / MCP), fs, text, ui | ≈ 3,200 | [core](migration/core.md), [text](migration/text.md), [fs](migration/fs.md), [os](migration/os.md), [net](migration/net.md), [ui](migration/ui.md) |
-| multi-acc-ade | core, text (ini, base64), fs (file_io), os (proc), term, pty (+shell), net (mcp, jsonrpc, http, sse, url), ui | ≈ 9,000 (+ ≈ 2,800 test lines) | [core](migration/core.md), [text](migration/text.md), [fs](migration/fs.md), [os](migration/os.md), [term](migration/term.md), [pty](migration/pty.md), [net](migration/net.md), [ui](migration/ui.md) |
+| multi-acc-ade | core, text (ini, base64), fs (file_io), os (proc), net (mcp, jsonrpc, http, sse, url), ui | ≈ 5,100 (+ ≈ 1,400 test lines) | [core](migration/core.md), [text](migration/text.md), [fs](migration/fs.md), [os](migration/os.md), [net](migration/net.md), [ui](migration/ui.md) |
 | lw-github-gui | core, os (proc, shell_open), fs (pathsafe), ui | ≈ 1,700 | [core](migration/core.md), [os](migration/os.md), [fs](migration/fs.md), [ui](migration/ui.md) |
-| sane-win-term | core, text (textclean, ini dialect), fs (pathcheck, config file / trust), os (harden), term, pty (+shell), ui | ≈ 6,500 (+ ≈ 2,800 test lines) | [core](migration/core.md), [text](migration/text.md), [fs](migration/fs.md), [os](migration/os.md), [term](migration/term.md), [pty](migration/pty.md), [ui](migration/ui.md) |
+| sane-win-term | core, text (textclean, ini dialect), fs (pathcheck, config file / trust), os (harden), ui | ≈ 700 | [core](migration/core.md), [text](migration/text.md), [fs](migration/fs.md), [os](migration/os.md), [ui](migration/ui.md) |
 
 ## Settings that keep today's behaviour (summary; details in the area docs)
 
 - **core**: ADE / SWT rename `utf8_from_wide` / `wide_from_utf8` calls to the `_trunc` variants (the plain names
   now fail instead of truncating — peregrine / LW semantics). ADE sets `StrPool.max_len = 0xFFFFFFEF`.
   peregrine keeps `Rva` in its own header.
-- **term** (ADE only): `TermOptions{ cwd_permissive, copy_concealed, paste_legacy, mouse_x10_max = 222 }`.
-- **pty / shell**: SWT calls `pty_configure({ L"\\.\pipe\sane-term-", "sane-term.exe", "--pty-broker" })`.
-  ADE sets `PtySpawn.legacy_search`, `PtySpawn.plain_env`, `ShellBuildOpts{ git_bash_override, detect_msystem,
-  env_locations }`, `shells_default(..., SHELL_ORDER_GIT_BASH_FIRST)`, `shell_program_cmdline(..., comspec_from_env)`.
 - **os**: LW adds `PROC_BREAKAWAY_OK | PROC_JOB_OPTIONAL` to its two `proc_run` sites; ADE sets
   `search = PROC_SEARCH_LEGACY` at its `proc_spawn` sites; peregrine fills `CrashConfig` / `JobsConfig` (names,
   env vars, Zydis + RAM hooks); SWT deletes `hardening.cpp` (the TLS callback must exist once).
@@ -65,13 +61,14 @@ latent bug. Each is listed in its area doc; decide per app before migrating.
   is a notification, non-object tool arguments → protocol error); a client's buffered requests are dropped after a
   failed reply write; a tool result exactly at the 1 MiB cap gets the truncation note; peregrine's bridge becomes
   ADE's byte-exact relay; `pipe_connect` only accepts `\.\pipe\` names.
-- **pty**: Win32 error text for codes without a system message reads `error 0x...` (was decimal).
 - **ui**: file dialogs no longer change the process's current directory; a picked path too long for the caller's
   buffer is dropped instead of truncated; `chord_parse` accepts ImGui's own key names too (superset).
 
 ## Not in the library (stays in the apps, or later)
 
-- App-specific UI: theme palettes / widget kits, `term_view`, custom title bars, SWT's input-trust layer, ADE's
+- The terminal (VT emulator, ConPTY / elevated broker, shells, `term_view`, box glyphs): sane-win-term's own
+  embeddable library, shared by sane-win-term and multi-acc-ade.
+- App-specific UI: theme palettes / widget kits, custom title bars, SWT's input-trust layer, ADE's
   DirectWrite fallback, LW's `dev_script` engine (a good next candidate: generic step engine + app hooks).
 - ADE's OAuth, MCP client / hub, ACP; peregrine's decompressors, regex, profiler (single users today — move when a
   second app needs them). Regex (peregrine) / glob (ADE) are the next most duplicated pieces.
