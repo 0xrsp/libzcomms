@@ -557,3 +557,30 @@ TEST(test_sec_net_pipe_name_kept, "net sec: the server's pipe name never disappe
     CHECKF(gone == 0 && opened > 0, "opened %u, name gone %u times", opened, gone);
     pipe_server_stop(srv);
 }
+
+TEST(test_sec_net_json_depth, "net sec: the deepest JSON document the reader accepts writes back unchanged") {
+    Vec<char> s = {};
+    for (u32 i = 0; i + 1 < JSON_MAX_DEPTH; ++i) buf_append(&s, "[", 1);
+    buf_append(&s, "[1,2]", 5);
+    for (u32 i = 0; i + 1 < JSON_MAX_DEPTH; ++i) buf_append(&s, "]", 1);
+    JsonDoc d = {};
+    CHECK(json_parse(&d, s.data, s.count));
+    Vec<char> out = {};
+    JsonWriter w;
+    jw_init(&w, &out);
+    jrpc_write_value(&w, &d, 0);
+    CHECKF(out.count == s.count && !memcmp(out.data, s.data, s.count), "rewritten: %.*s", (int)out.count, out.data);
+    // One level more fails cleanly; so does a megabyte of '[' (no recursion past the limit).
+    Vec<char> deeper = {};
+    buf_append(&deeper, "[", 1);
+    buf_append(&deeper, s.data, s.count);
+    buf_append(&deeper, "]", 1);
+    CHECK(!json_parse(&d, deeper.data, deeper.count));
+    deeper.count = 0;
+    for (u32 i = 0; i < 1000000; ++i) buf_append(&deeper, "[", 1);
+    CHECK(!json_parse(&d, deeper.data, deeper.count));
+    json_free(&d);
+    vec_free(&s);
+    vec_free(&out);
+    vec_free(&deeper);
+}

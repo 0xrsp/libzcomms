@@ -40,7 +40,7 @@ Name mapping (same names where possible):
 | LW `shell_open` | moved to `zc/shellopen.h`; `zc/proc.h` includes it |
 
 New `ProcOpts` fields / flags: `cmdline` + `exe` may be combined (exe = lpApplicationName, cmdline as is),
-`bin_dir`, `search` (`PROC_SEARCH_SAFE` default / `PROC_SEARCH_PATH` / `PROC_SEARCH_LEGACY`), `stdout_keep`,
+`bin_dir`, `search` (`PROC_SEARCH_SAFE` default / `PROC_SEARCH_PATH` / `PROC_SEARCH_LEGACY` / `PROC_SEARCH_SYSTEM`), `stdout_keep`,
 `stderr_keep`, flags `PROC_STDERR_MERGED` (proc_run), `PROC_BREAKAWAY_OK`, `PROC_JOB_OPTIONAL`, `PROC_NO_JOB`,
 `PROC_KEEP_HEAD`. Defaults are the hardened choices: safe program search, job required, no breakaway.
 
@@ -76,6 +76,12 @@ validates).
 | pipe buffer: system default | 64 KiB (ADE's) | — |
 | reader chunk 16 KiB on the reader's stack | 16 KiB heap buffer per stream | — |
 
+`NoDefaultCurrentDirectoryInExePath=1` (all apps): `proc_spawn` / `proc_run` children get it in their environment
+unless it is already set or named in `env` (ADE's hardening: cmd.exe, SearchPath and Node in the child then don't run
+a program planted in its working directory for a bare command name, e.g. `git` inside a repository). LW / peregrine
+children didn't get it; `PROC_CWD_EXE_SEARCH` (flag) leaves it out. Detached spawns never get it (an editor
+outlives us; its own terminals keep the user's settings).
+
 Detached spawn (`proc_spawn` 3-arg): unchanged (no job, `CREATE_NEW_PROCESS_GROUP`, no inheritance, same search).
 
 ### multi-acc-ade
@@ -86,12 +92,17 @@ lookup exactly, set at every `proc_spawn(Proc*, ...)` call site (harness_auto, h
 tools_grep, tools_shell, tool_status, client_stdio, env_info, worktrees):
 
 ```cpp
-o.search = PROC_SEARCH_LEGACY;     // CreateProcessW(nullptr, cmdline), as before
+o.search = PROC_SEARCH_SYSTEM;     // Windows' search minus the current directory, as ADE does since its security review
 ```
+
+ADE's security-review additions are in the library with the same names: `cmdline_arg_cmd` (quoting for a line
+cmd.exe parses), `proc_job_runs_any` (programs running in a Proc's job), the bare-name lookup without the current
+directory (`PROC_SEARCH_SYSTEM`; same "can't start process: the program of "..." wasn't found" error) and
+`NoDefaultCurrentDirectoryInExePath=1` in every child's environment (now the default for every app, below).
 
 | ADE behaviour | zc default | keep ADE behaviour with |
 |---|---|---|
-| `CreateProcessW(nullptr, cmdline)`: Windows' search (exe dir, current dir, System32, PATH) and `.cmd` / `.bat` through cmd.exe | the cmdline's first token is resolved like LW (absolute PATH dirs, `.exe` / `.com` only, never the current dir) and passed as lpApplicationName | `search = PROC_SEARCH_LEGACY` (or `PROC_SEARCH_PATH`: SearchPathW in `bin_dir` then PATH, any extension) |
+| a bare `.exe` / `.com` name: exe dir, System32, Windows, absolute PATH entries (never the current dir); anything else to `CreateProcessW(nullptr, cmdline)` (`.cmd` / `.bat` through cmd.exe) | the cmdline's first token is resolved like LW (absolute PATH dirs, `.exe` / `.com` only, never the current dir) and passed as lpApplicationName | `search = PROC_SEARCH_SYSTEM` (`PROC_SEARCH_LEGACY`: Windows' search including the current directory) |
 | job: `KILL_ON_JOB_CLOSE`, setup / assign failure = spawn error | same | — |
 | env overrides appended after the inherited block, duplicates kept, `NAME=` sets an empty value | one entry per name (last wins), `NAME=` removes the variable | — |
 | `path_prepend` with an overriding `PATH=` in `env`: two PATH entries | prepended to the overriding value | — |

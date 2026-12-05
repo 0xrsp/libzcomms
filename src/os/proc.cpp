@@ -95,7 +95,8 @@ struct Launch {
 };
 }  // namespace
 
-static bool launch_prepare(Launch* l, const ProcOpts* o, char* err, u32 cap) {
+// `detached`: a program that outlives us (an editor): its environment is left as the caller set it.
+static bool launch_prepare(Launch* l, const ProcOpts* o, bool detached, char* err, u32 cap) {
     *l = {};
     if (!proc_resolve_program(o, l->app, ARRAY_COUNT(l->app), err, cap)) return false;
     if (!proc_build_cmdline(o, l->app, ARRAY_COUNT(l->app), &l->cmd, err, cap)) return false;
@@ -103,7 +104,7 @@ static bool launch_prepare(Launch* l, const ProcOpts* o, char* err, u32 cap) {
         snprintf(err, cap, "bad working directory");
         return false;
     }
-    const int e = proc_build_env(o, &l->env);
+    const int e = proc_build_env(o, !detached && !(o->flags & PROC_CWD_EXE_SEARCH), &l->env);
     if (e < 0) {
         snprintf(err, cap, "out of memory");
         return false;
@@ -146,7 +147,7 @@ bool proc_spawn(Proc* p, const ProcOpts* o, char* err, u32 cap) {
     const bool capture = !(o->flags & PROC_NO_CAPTURE);
     const bool use_job = !(o->flags & PROC_NO_JOB);
     do {
-        if (!launch_prepare(&l, o, err, cap)) break;
+        if (!launch_prepare(&l, o, false, err, cap)) break;
         STARTUPINFOEXW si = {};
         si.StartupInfo.cb = sizeof(si);
         if (!console) {
@@ -289,6 +290,34 @@ void proc_close_stdin(Proc* p) {
 void proc_kill(Proc* p) {
     if (p->job) TerminateJobObject(p->job, 1);
     else if (p->process) TerminateProcess(p->process, 1);
+}
+
+bool proc_job_runs_any(const Proc* p, const char* const* exe_names, u32 n) {
+    if (!p || !p->job || !exe_names) return false;
+    struct {
+        JOBOBJECT_BASIC_PROCESS_ID_LIST head;
+        ULONG_PTR more[255];
+    } list = {};
+    // ERROR_MORE_DATA still fills what fits.
+    if (!QueryInformationJobObject(p->job, JobObjectBasicProcessIdList, &list, sizeof(list), nullptr) &&
+        GetLastError() != ERROR_MORE_DATA)
+        return false;
+    const DWORD count = list.head.NumberOfProcessIdsInList < 256 ? list.head.NumberOfProcessIdsInList : 256;
+    for (DWORD i = 0; i < count; ++i) {
+        HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)list.head.ProcessIdList[i]);
+        if (!h) continue;
+        wchar_t path[PATH_CAP];
+        DWORD len = PATH_CAP;
+        const bool got = QueryFullProcessImageNameW(h, 0, path, &len);
+        CloseHandle(h);
+        if (!got) continue;
+        const wchar_t* base = wcsrchr(path, L'\\');
+        char name[260];
+        if (!utf8_from_wide(name, sizeof(name), base ? base + 1 : path)) continue;
+        for (u32 k = 0; k < n; ++k)
+            if (exe_names[k] && str_ieq(name, exe_names[k])) return true;
+    }
+    return false;
 }
 
 void proc_close(Proc* p) {
@@ -460,7 +489,7 @@ void proc_result_free(ProcResult* r) {
 bool proc_spawn_detached(const ProcOpts* o, char* err, u32 cap) {
     if (cap) err[0] = 0;
     Launch l;
-    if (!launch_prepare(&l, o, err, cap)) {
+    if (!launch_prepare(&l, o, true, err, cap)) {
         launch_free(&l);
         return false;
     }
