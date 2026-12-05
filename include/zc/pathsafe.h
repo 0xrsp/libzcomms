@@ -18,9 +18,17 @@ bool path_rel_safe(const char* rel);
 // empty components are allowed).
 bool path_abs_safe(const char* path);
 // True when the shell's default action on the file could run code: AssocIsDangerous types and a fixed list
-// (programs, scripts, shortcuts, installers, macro documents, ...), a "{CLSID}" extension (handled by that COM
-// class), no extension, or a name ending in '.' / ' ' / a separator.
+// (programs, scripts incl. .sh (git-bash) / php / lua / tcl, shortcuts, installers, macro-capable / legacy Office documents, ...), a
+// "{CLSID}" extension, no extension, or a name ending in '.' / ' ' / a separator.
 bool path_opens_as_program(const char* path);
+// A short allowlist of plain document / image types (txt, md, json, yaml, ini, log, png, jpg, pdf, ...) that an
+// app may hand to their default program without the user asking for it; never a path_opens_as_program one.
+bool path_plain_document(const char* path);
+// False when `program` (argv[0]: a name or path, case-insensitive, ".exe" optional) re-parses its command line as
+// shell text (cmd, powershell, pwsh, wsl, bash, sh, zsh, git-bash, wt, conhost) and `path` holds a character that
+// text could act on: & | < > ^ % ! ; $ ` ' " ( ) { } , @ #, control characters or PowerShell's curly quotes. Windows
+// Terminal splits on ';' even inside quotes. Other programs: always true (their argv is taken as is).
+bool path_ok_for_program(const char* program, const char* path);
 // An http(s) URL safe to give to the shell / browser: "http://" or "https://" + a host, printable ASCII only,
 // without spaces, quotes, '<', '>', '\', '^', '`', '{', '|', '}' (what a browser's command line could split on);
 // shorter than 8192 bytes.

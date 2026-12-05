@@ -23,7 +23,8 @@ Area `fs` (`zc_fs`, links `zc_text`, `zc_core` + advapi32 shell32 ole32; shlwapi
   - folders: `dir_create_all`; ADE fsutil names `fs_error`, `fs_mkdirs`, `fs_write_atomic`.
   - unreadable files: `file_set_aside` (→ `<path>.bad-<yyyymmdd-hhmmss>[-n]`), `FileLoad`, `FileLoadStatus`
     (`OK`, `MISSING`, `NOT_FILE`, `SET_ASIDE`, `STUCK`), `FileCheckFn`, `file_check_text`, `file_load_or_set_aside`.
-- **pathsafe.h**: `path_rel_safe`, `path_abs_safe`, `path_opens_as_program`, `url_web_safe` (LW);
+- **pathsafe.h**: `path_rel_safe`, `path_abs_safe`, `path_opens_as_program`, `path_plain_document`,
+  `path_ok_for_program`, `url_web_safe` (LW);
   `path_check_local`, `path_check_posix`, `path_is_network_form`, `path_may_be_remote`, `path_drive_is_local`,
   `path_dir_ok_nonblocking` (SWT); `path_is_device_name` (the DOS device check both apps had, one copy, now public).
 - **appdirs.h**: `exe_path`, `exe_dir`, `KnownFolder` (`KNOWN_ROAMING_APP_DATA`, `KNOWN_LOCAL_APP_DATA`,
@@ -157,11 +158,15 @@ Hardening that applies to every app (no option: nothing depends on the old behav
 
 ## lw-github-gui (LW)
 
-- **`core/pathsafe.{h,cpp}`**: delete, include `zc/pathsafe.h`. Identical functions (`path_rel_safe`,
-  `path_abs_safe`, `path_opens_as_program`, `url_web_safe`); shlwapi is linked by the library's `#pragma comment`.
-  `path_opens_as_program` converts with core `wide_from_utf8`, which is LW's exact `core/file.h` converter. The
-  pathsafe part of `tests/test_security.cpp` (`test_sec_rel_paths`, `test_sec_abs_paths`, `test_sec_open_types`,
-  `test_sec_urls`) is in `tests/fs/test_pathsafe.cpp`.
+- **`core/pathsafe.{h,cpp}`**: delete, include `zc/pathsafe.h`. Identical to LW as of its commit 34ceb4a (same
+  logic, the library's helper names): `path_rel_safe`, `path_abs_safe`, `path_opens_as_program` (extended
+  extension list incl. sh / bash / zsh / csh / ahk / au3 / wsb / vsto / vsix / legacy Office / slk / iqy / one /
+  diagpkg / pyzw / pyo ..., `"{CLSID}"` extensions), `path_plain_document`, `path_ok_for_program`, `url_web_safe`;
+  shlwapi is linked by the library's `#pragma comment`. `path_opens_as_program` converts with core
+  `wide_from_utf8`, which is LW's exact `core/file.h` converter. The pathsafe part of `tests/test_security.cpp`
+  (`test_sec_rel_paths`, `test_sec_abs_paths`, `test_sec_open_types`, `test_sec_urls`) and all of
+  `tests/test_security_open.cpp` (`test_sec_open_types_more`, `test_sec_plain_document`,
+  `test_sec_template_program`) are in `tests/fs/test_pathsafe.cpp`.
 - **`app/settings.cpp` `find_path`** (no override):
 
   ```cpp
