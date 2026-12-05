@@ -73,6 +73,7 @@ Settings that keep today's behaviour:
 |---|---|
 | `WinHttpOpen(L"multi-acc-ade/0.1", ...)` | `http_set_user_agent("multi-acc-ade/0.1")` once at start-up, before the first request (default UA `libzcomms`) |
 | `ade/caller` notification | `McpServerCore.caller_method = "ade/caller"` (null = no caller notifications) |
+| `MCP_TOOL_EDITS = 8` (its own hint, never sent) | `MCP_TOOL_EDITS` (16: 8 is peregrine's `MCP_TOOL_IDEMPOTENT`); ADE only compares it by name |
 | `mcp_pipe_host_start(core, name, cap)` | `PipeServerConfig cfg = {}; cfg.prefix = "multi-acc-ade-mcp-"; cfg.line_flags = LINES_SKIP_BLANK;` `mcp_pipe_host_start(core, &cfg, name, cap)` — name `\\.\pipe\multi-acc-ade-mcp-<pid>-<32 hex>` as before |
 | `mcp_bridge_relay(in, out, rd, wr, flush_ms)` | `PipeBridgeOptions o = { "ade/flush", "ade-flush-", flush_ms }; pipe_bridge_relay(in, out, rd, wr, &o)` |
 | `pipe_owned_by_us` (static) + connect loop in `mcp_bridge_main` | `pipe_connect(name, 0, err, cap)` (same flags, retries, owner rule); then the `--mcp-caller` line with `pipe_write_all`, then `pipe_bridge_relay` — or all three with `pipe_bridge(in, out, name, 0, caller_line, &o, err, cap)`. Keep ADE's own error texts. |

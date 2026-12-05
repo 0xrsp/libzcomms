@@ -4,8 +4,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-static constexpr u32 MAX_DEPTH = 64;
-
 // ---- buffers ----
 
 void buf_append(Vec<char>* b, const char* s, u32 len) {
@@ -58,6 +56,10 @@ static void skip_ws(Parser* ps) {
 }
 
 static u32 new_node(Parser* ps, u8 kind) {
+    if (ps->d->nodes.count >= JSON_MAX_NODES) {
+        fail(ps, "too many values");
+        return JSON_NONE;
+    }
     JsonNode* n = vec_push(&ps->d->nodes);
     if (!n) return JSON_NONE;
     n->kind = kind;
@@ -127,8 +129,12 @@ static bool parse_string(Parser* ps, u32* off, u32* len) {
                     if (ps->end - ps->p >= 6 && ps->p[0] == '\\' && ps->p[1] == 'u') {
                         ps->p += 2;
                         if (!hex4(ps, &lo)) return fail(ps, "bad \\u escape");
-                        if (lo >= 0xDC00 && lo < 0xE000) cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                        else cp = 0xFFFD;
+                        if (lo >= 0xDC00 && lo < 0xE000) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        } else {        // a lone high half (U+FFFD), then a character of its own
+                            if (!put_utf8(s, 0xFFFD)) return fail(ps, "out of memory");
+                            cp = lo >= 0xD800 && lo < 0xE000 ? 0xFFFD : lo;
+                        }
                     } else {
                         cp = 0xFFFD;
                     }
@@ -152,7 +158,7 @@ static bool parse_string(Parser* ps, u32* off, u32* len) {
 static u32 parse_value(Parser* ps, u32 depth);
 
 static u32 parse_container(Parser* ps, u32 depth, bool object) {
-    if (depth >= MAX_DEPTH) { fail(ps, "nesting too deep"); return JSON_NONE; }
+    if (depth >= JSON_MAX_DEPTH) { fail(ps, "nesting too deep"); return JSON_NONE; }
     const u32 node = new_node(ps, object ? JSON_OBJECT : JSON_ARRAY);
     if (node == JSON_NONE) return JSON_NONE;
     ++ps->p;

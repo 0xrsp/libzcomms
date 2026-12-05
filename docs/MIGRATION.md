@@ -33,7 +33,7 @@ base64 / FNV / random copies, tests) come on top.
   now fail instead of truncating — peregrine / LW semantics). ADE sets `StrPool.max_len = 0xFFFFFFEF`.
   peregrine keeps `Rva` in its own header.
 - **os**: LW adds `PROC_BREAKAWAY_OK | PROC_JOB_OPTIONAL` to its two `proc_run` sites; ADE sets
-  `search = PROC_SEARCH_LEGACY` at its `proc_spawn` sites; peregrine fills `CrashConfig` / `JobsConfig` (names,
+  `search = PROC_SEARCH_SYSTEM` at its `proc_spawn` sites; peregrine fills `CrashConfig` / `JobsConfig` (names,
   env vars, Zydis + RAM hooks); SWT deletes `hardening.cpp` (the TLS callback must exist once).
 - **net**: ADE calls `http_set_user_agent("multi-acc-ade/0.1")`, sets `caller_method = "ade/caller"`; peregrine
   uses the pipe-server flags (`PIPE_SERVER_PID_NAME`, ...) and the `dispatch` hook for its UI-thread hand-off.
@@ -55,7 +55,8 @@ latent bug. Each is listed in its area doc; decide per app before migrating.
   refused; ADE's in-place overwrite fallback also flushes.
 - **os**: LW — a child that couldn't be put in the job is killed directly on cancel / timeout (was left running);
   spawn-failure messages are worded differently. ADE — `NAME=` in env overrides removes the variable, last entry
-  for a name wins, no duplicate PATH entries. All — over-long PATH candidates are skipped (were checked truncated);
+  for a name wins, no duplicate PATH entries. LW / peregrine — `proc_spawn` / `proc_run` children get
+  `NoDefaultCurrentDirectoryInExePath=1` (`PROC_CWD_EXE_SEARCH` leaves it out). All — over-long PATH candidates are skipped (were checked truncated);
   crash-report text that's too long is truncated (was dropped).
 - **net**: stricter JSON-RPC validation for peregrine (object / array / bool ids → Invalid Request, `"id": null`
   is a notification, non-object tool arguments → protocol error); a client's buffered requests are dropped after a

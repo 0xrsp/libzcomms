@@ -92,7 +92,11 @@ on it):
   `json_u64` parses by hand: digits only (or `0x` + hex digits), so `" -1"` / `"+5"` / `"0x-1"` / `"0x"` / text with an
   embedded NUL and values above 2^64 − 1 now return false (before: `_strtoui64` skipped blanks, negated `-1` to
   2^64 − 1, clamped overflow to 2^64 − 1 and read `"0x"` as 0). The JSON writer keeps commas between values nested
-  deeper than its 63-level comma table (they used to run together: `[12]` for `[1,2]`).
+  deeper than its comma table (they used to run together: `[12]` for `[1,2]`); the table has `JSON_MAX_DEPTH + 1`
+  levels, so every document the reader accepts writes back unchanged. From ADE's review: `JSON_MAX_DEPTH` (64) and
+  `JSON_MAX_NODES` (2^22) are public, and a document with more values fails ("too many values") instead of growing the
+  node table without bound; a lone high surrogate escape followed by another `\u` escape (`"\ud800\u0041"`) is
+  U+FFFD and then that character (it used to swallow the character).
 - **vec.h / json.h / strpool.h**: `vec_append`, `buf_append` and `strpool_add` / `strpool_intern` accept a source
   inside their own storage (`strpool_intern(p, strpool_get(p, x))`, `buf_append(b, b->data + i, n)`): it used to be
   read after the reallocation freed it.

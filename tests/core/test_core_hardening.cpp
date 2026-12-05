@@ -102,3 +102,46 @@ TEST(test_str_trunc_cap, "core: truncating converters never copy more than the c
     for (u32 i = 0; i < 16; ++i) w[i] = L'z';
     CHECK(wide_from_utf8_trunc(w, 0x80000000u, "abc") == 3 && !wcscmp(w, L"abc") && w[4] == L'z');
 }
+
+TEST(test_json_lone_surrogates, "core: json \\u escapes: lone surrogate halves become U+FFFD, the next escape stays") {
+    JsonDoc d = {};
+    const char* s = "\"\\ud800\\u0041\"";       // lone high half: U+FFFD, and the next escape is still a character
+    CHECK(json_parse(&d, s, (u32)strlen(s)) && !strcmp(json_str(&d, 0), "\xEF\xBF\xBD" "A"));
+    s = "\"\\ud800\\ud800\\udc00\"";            // high, high, low: the second high half is taken as the partner, then a lone low half: 3 x U+FFFD
+    CHECK(json_parse(&d, s, (u32)strlen(s)) && !strcmp(json_str(&d, 0), "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD"));
+    s = "\"\\udc00x\"";
+    CHECK(json_parse(&d, s, (u32)strlen(s)) && !strcmp(json_str(&d, 0), "\xEF\xBF\xBDx"));
+    s = "\"\\ud800\"";
+    CHECK(json_parse(&d, s, (u32)strlen(s)) && !strcmp(json_str(&d, 0), "\xEF\xBF\xBD"));
+    s = "\"\\ud83d\\ude00\"";
+    CHECK(json_parse(&d, s, (u32)strlen(s)) && !strcmp(json_str(&d, 0), "\xF0\x9F\x98\x80"));
+    s = "\"\\ud800\\u00";
+    CHECK(!json_parse(&d, s, (u32)strlen(s)));
+    json_free(&d);
+}
+
+TEST(test_json_node_cap, "core: json documents with more than JSON_MAX_NODES values fail cleanly") {
+    // "[[],[],...]" with JSON_MAX_NODES - 1 children: exactly JSON_MAX_NODES nodes (cheap to parse: no numbers).
+    const u32 kids = JSON_MAX_NODES - 1;
+    Vec<char> s = {};
+    CHECK(vec_reserve(&s, kids * 3 + 8));
+    s.data[s.count++] = '[';
+    for (u32 i = 0; i < kids; ++i) {
+        s.data[s.count++] = '[';
+        s.data[s.count++] = ']';
+        s.data[s.count++] = ',';
+    }
+    s.data[s.count - 1] = ']';
+    JsonDoc d = {};
+    CHECKF(json_parse(&d, s.data, s.count), "%s", d.err);
+    CHECK(d.nodes.count == JSON_MAX_NODES && d.nodes.data[0].count == kids);
+    // One value more: rejected like malformed input, the table never grows past the cap.
+    memcpy(s.data + s.count - 1, ",[]]", 4);
+    s.count += 3;
+    CHECK(!json_parse(&d, s.data, s.count));
+    CHECKF(strstr(d.err, "too many values") != nullptr, "%s", d.err);
+    CHECK(d.nodes.cap <= JSON_MAX_NODES);
+    CHECK(json_parse(&d, "[1,{\"a\":2}]", 11) && d.nodes.count == 4);       // still usable
+    json_free(&d);
+    vec_free(&s);
+}

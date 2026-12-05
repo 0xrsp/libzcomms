@@ -24,6 +24,9 @@ enum McpToolHints : u32 {
     MCP_TOOL_DESTRUCTIVE = 2,
     MCP_TOOL_OPEN_WORLD = 4,
     MCP_TOOL_IDEMPOTENT = 8,            // idempotentHint (written only with MCP_SERVER_IDEMPOTENT_HINT)
+    // Never sent: the app's own marker for an in-process tool that changes data the user keeps (multi-acc-ade's
+    // permission class for its in-process servers' tools).
+    MCP_TOOL_EDITS = 16,
 };
 
 struct McpToolDef {

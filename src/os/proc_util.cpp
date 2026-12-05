@@ -70,6 +70,26 @@ template <class C> static bool quote_arg(Vec<C>* cmd, const C* arg, bool force =
 void cmdline_arg(Vec<char>* cmd, const char* arg) { quote_arg(cmd, arg ? arg : ""); }
 void proc_quote_arg(Vec<wchar_t>* cmd, const wchar_t* arg) { quote_arg(cmd, arg ? arg : L""); }
 
+bool cmdline_arg_cmd(Vec<char>* cmd, const char* arg) {
+    if (!arg || strpbrk(arg, "\"%!\r\n")) return false;
+    if (arg[0] && !strpbrk(arg, " \t\v&|<>^()")) {
+        cmdline_arg(cmd, arg);
+        return true;
+    }
+    // Quoted as a whole; backslashes before the closing quote are doubled so the program's own parser keeps them
+    // (they would escape the quote otherwise).
+    const u32 at = cmd->count, n = (u32)strlen(arg);
+    u32 bs = 0;
+    while (bs < n && arg[n - 1 - bs] == '\\') ++bs;
+    const bool ok = (!at || cvec_put(cmd, ' ')) && cvec_put(cmd, '"') && cvec_append(cmd, arg, n) &&
+                    cvec_put(cmd, '\\', bs) && cvec_put(cmd, '"');
+    if (!ok && cmd->data) {
+        cmd->count = at;
+        cmd->data[at] = 0;
+    }
+    return ok;
+}
+
 // A .bat / .cmd runs as `cmd.exe /c "<command line>"`: cmd.exe parses the line again with its own rules, where `\"`
 // is no escape, `%VAR%` (and `!VAR!` with delayed expansion) expands even inside quotes, a line break ends the
 // command and `& | < > ^ ( )` outside quotes are operators. Arguments that can't reach the batch file as text are
@@ -187,10 +207,58 @@ static bool find_searchpath_w(const wchar_t* name, const wchar_t* bin_dir, const
     return ok;
 }
 
+enum SystemFind : u8 { SYSFIND_KEEP, SYSFIND_FOUND, SYSFIND_MISSING };
+
+// PROC_SEARCH_SYSTEM: CreateProcess looks for a bare program name in the parent's current directory before System32
+// and PATH, so a program planted there would run. A bare .exe / .com name (no extension: ".exe") is looked for the
+// same way minus that directory: this exe's directory, System32, Windows, then the absolute PATH entries. KEEP: not
+// a bare name, or another extension (CreateProcess decides as before).
+static u8 find_system_w(const wchar_t* name, wchar_t* out, u32 cap) {
+    const size_t len = wcslen(name);
+    if (!len || len + 5 > MAX_PATH || wcschr(name, L'\\') || wcschr(name, L'/') || wcschr(name, L':')) return SYSFIND_KEEP;
+    const wchar_t* dot = wcsrchr(name, L'.');
+    if (dot && _wcsicmp(dot, L".exe") && _wcsicmp(dot, L".com")) return SYSFIND_KEEP;
+    const wchar_t* ext = dot ? L"" : L".exe";
+    wchar_t dir[PATH_CAP];
+    DWORD n = GetModuleFileNameW(nullptr, dir, PATH_CAP);
+    if (n && n < PATH_CAP) {
+        if (wchar_t* slash = wcsrchr(dir, L'\\')) {
+            *slash = 0;
+            if (try_in_dir(dir, name, ext, out, cap)) return SYSFIND_FOUND;
+        }
+    }
+    n = GetSystemDirectoryW(dir, PATH_CAP);
+    if (n && n < PATH_CAP && try_in_dir(dir, name, ext, out, cap)) return SYSFIND_FOUND;
+    n = GetWindowsDirectoryW(dir, PATH_CAP);
+    if (n && n < PATH_CAP && try_in_dir(dir, name, ext, out, cap)) return SYSFIND_FOUND;
+    wchar_t* path = (wchar_t*)malloc(ENV_MAX * sizeof(wchar_t));
+    if (!path) return SYSFIND_MISSING;
+    bool found = false;
+    const DWORD pn = GetEnvironmentVariableW(L"PATH", path, ENV_MAX);
+    if (pn && pn < ENV_MAX) {
+        for (wchar_t *ctx = nullptr, *d = wcstok_s(path, L";", &ctx); d && !found; d = wcstok_s(nullptr, L";", &ctx)) {
+            if (*d == L'"') {
+                ++d;
+                if (wchar_t* q = wcschr(d, L'"')) *q = 0;
+            }
+            // Only absolute entries: a relative one ("." or "bin") means the current directory again.
+            if (is_absolute_w(d)) found = try_in_dir(d, name, ext, out, cap);
+        }
+    }
+    free(path);
+    if (!found && cap) out[0] = 0;
+    return found ? SYSFIND_FOUND : SYSFIND_MISSING;
+}
+
 static bool find_w(const wchar_t* name, u8 search, const wchar_t* bin_dir, const wchar_t* ext, wchar_t* out, u32 cap) {
     switch (search) {
         case PROC_SEARCH_SAFE: return find_safe_w(name, bin_dir, out, cap);
         case PROC_SEARCH_PATH: return find_searchpath_w(name, bin_dir, ext, out, cap);
+        case PROC_SEARCH_SYSTEM: {
+            const u8 r = find_system_w(name, out, cap);
+            if (r == SYSFIND_KEEP && is_absolute_w(name) && file_exists_w(name)) return copy_w(out, cap, name);
+            return r == SYSFIND_FOUND;
+        }
         default: {
             const DWORD n = SearchPathW(nullptr, name, ext, cap, out, nullptr);
             return n > 0 && n < cap;
@@ -238,19 +306,39 @@ static bool first_token_w(const wchar_t* cmd, wchar_t* out, u32 cap) {
 
 bool proc_resolve_program(const ProcOpts* o, wchar_t* app, u32 app_cap, char* err, u32 cap) {
     app[0] = 0;
-    const u8 search = o->search <= PROC_SEARCH_LEGACY ? o->search : PROC_SEARCH_SAFE;
+    const u8 search = o->search <= PROC_SEARCH_SYSTEM ? o->search : PROC_SEARCH_SAFE;
     wchar_t* bin = o->bin_dir && o->bin_dir[0] ? wide_dup(o->bin_dir) : nullptr;
     bool ok = false;
     if (o->exe && o->exe[0]) {
         wchar_t* w = wide_dup(o->exe);
-        if (!w) snprintf(err, cap, "bad program name");
-        else if (search == PROC_SEARCH_LEGACY) ok = copy_w(app, app_cap, w);
-        else ok = find_w(w, search, bin, nullptr, app, app_cap);
+        if (!w) {
+            snprintf(err, cap, "bad program name");
+        } else if (search == PROC_SEARCH_LEGACY) {
+            ok = copy_w(app, app_cap, w);
+        } else if (search == PROC_SEARCH_SYSTEM) {
+            const u8 r = find_system_w(w, app, app_cap);
+            ok = r == SYSFIND_FOUND || (r == SYSFIND_KEEP && copy_w(app, app_cap, w));
+        } else {
+            ok = find_w(w, search, bin, nullptr, app, app_cap);
+        }
         if (w && !ok) not_found(o->exe, search, err, cap);
         free(w);
     } else if (o->cmdline && o->cmdline[0]) {
         if (search == PROC_SEARCH_LEGACY) {
             ok = true;      // CreateProcessW(nullptr, cmdline)
+        } else if (search == PROC_SEARCH_SYSTEM) {
+            wchar_t* w = wide_dup(o->cmdline);
+            wchar_t tok[PATH_CAP];
+            if (!w) {
+                snprintf(err, cap, "bad command line");
+            } else {
+                // A first token that doesn't fit is no bare name: CreateProcessW(nullptr, cmdline) decides.
+                const u8 r = first_token_w(w, tok, ARRAY_COUNT(tok)) ? find_system_w(tok, app, app_cap) : (u8)SYSFIND_KEEP;
+                if (r == SYSFIND_MISSING) snprintf(err, cap, "can't start process: the program of \"%.200s\" wasn't found", o->cmdline);
+                else ok = true;
+                if (r == SYSFIND_KEEP) app[0] = 0;
+            }
+            free(w);
         } else {
             wchar_t* w = wide_dup(o->cmdline);
             wchar_t tok[PATH_CAP];
@@ -340,11 +428,30 @@ static bool env_name_eq(const wchar_t* a, u32 alen, const wchar_t* b, u32 blen) 
     return alen == blen && CompareStringOrdinal(a, (int)alen, b, (int)blen, TRUE) == CSTR_EQUAL;
 }
 
+// cmd.exe, SearchPath and libuv (Node) don't run a program found in the working directory for a bare command name
+// while this is set (a project folder could hold a planted git.exe / node.exe).
+static const wchar_t NO_CWD_EXE[] = L"NoDefaultCurrentDirectoryInExePath=1";
+static constexpr u32 NO_CWD_EXE_NAME = 34;      // the name's length
+
+// NO_CWD_EXE goes into the block: asked for, and neither the inherited environment nor an override names it.
+static bool want_no_cwd_exe(const ProcOpts* o, bool no_cwd_exe) {
+    if (!no_cwd_exe) return false;
+    wchar_t name[NO_CWD_EXE_NAME + 1];
+    memcpy(name, NO_CWD_EXE, NO_CWD_EXE_NAME * sizeof(wchar_t));
+    name[NO_CWD_EXE_NAME] = 0;
+    if (GetEnvironmentVariableW(name, nullptr, 0) || GetLastError() != ERROR_ENVVAR_NOT_FOUND) return false;
+    for (u32 i = 0; i < o->env_count; ++i)
+        if (o->env && o->env[i] && !_strnicmp(o->env[i], "NoDefaultCurrentDirectoryInExePath=", NO_CWD_EXE_NAME + 1))
+            return false;
+    return true;
+}
+
 // Inherited environment, overrides applied (the last entry per name wins, "NAME=" removes), path_prepend first on
-// PATH (the overriding PATH when there is one).
-int proc_build_env(const ProcOpts* o, Vec<wchar_t>* out) {
+// PATH (the overriding PATH when there is one), NO_CWD_EXE added (want_no_cwd_exe).
+int proc_build_env(const ProcOpts* o, bool no_cwd_exe, Vec<wchar_t>* out) {
     const bool prepend = o->path_prepend && o->path_prepend[0];
-    if (!o->env_count && !prepend) return 0;
+    const bool add_no_cwd = want_no_cwd_exe(o, no_cwd_exe);
+    if (!o->env_count && !prepend && !add_no_cwd) return 0;
     out->count = 0;
     wchar_t** over = o->env_count ? (wchar_t**)calloc(o->env_count, sizeof(wchar_t*)) : nullptr;
     wchar_t* pre = prepend ? wide_dup(o->path_prepend) : nullptr;
@@ -397,6 +504,7 @@ int proc_build_env(const ProcOpts* o, Vec<wchar_t>* out) {
             later = over[j] && env_name_eq(over[j], env_name_len(over[j]), over[i], nl);
         if (!later && over[i][nl] == L'=' && over[i][nl + 1]) emit(over[i], nl);
     }
+    if (add_no_cwd) add(NO_CWD_EXE, ARRAY_COUNT(NO_CWD_EXE));      // with its NUL
     if (pre && !path_done) {
         add(L"PATH=", 5);
         add(pre, (u32)wcslen(pre));

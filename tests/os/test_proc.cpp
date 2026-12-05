@@ -671,3 +671,179 @@ TEST(test_os_proc_capped, "os/proc: proc_append_capped keeps head + latest tail"
     CHECK(!cut && b.count == 5 && !strcmp(b.data, "hello"));
     vec_free(&b);
 }
+
+// ---- from multi-acc-ade's security review -------------------------------------------------------------
+
+TEST(test_os_proc_cmd_args, "os/proc: cmdline_arg_cmd keeps cmd.exe's operators as text, refuses what it can't pass") {
+    struct Row {
+        const char* arg;
+        const char* want;   // null: refused
+    };
+    const Row rows[] = {
+        { "plain", "plain" },
+        { "a&calc", "\"a&calc\"" },
+        { "x|y", "\"x|y\"" },
+        { "<in", "\"<in\"" },
+        { "a^b", "\"a^b\"" },
+        { "(x)", "\"(x)\"" },
+        { "has space", "\"has space\"" },
+        { "C:\\dir with space\\", "\"C:\\dir with space\\\\\"" },
+        { "", "\"\"" },
+        { "%COMSPEC%", nullptr },
+        { "!x!", nullptr },
+        { "a\"&calc", nullptr },
+        { "a\r\ncalc", nullptr },
+    };
+    for (const Row& r : rows) {
+        Vec<char> cmd = {};
+        const bool ok = cmdline_arg_cmd(&cmd, r.arg);
+        if (!r.want) {
+            CHECKF(!ok && !cmd.count, "\"%s\" should be refused", r.arg);
+        } else {
+            CHECKF(ok && cmd.data && !strcmp(cmd.data, r.want), "\"%s\" -> %s (want %s)", r.arg, cmd.data ? cmd.data : "", r.want);
+        }
+        vec_free(&cmd);
+    }
+    Vec<char> two = {};
+    CHECK(cmdline_arg_cmd(&two, "a") && cmdline_arg_cmd(&two, "b&c") && !strcmp(two.data, "a \"b&c\""));
+    vec_free(&two);
+}
+
+TEST(test_os_proc_job_runs, "os/proc: proc_job_runs_any sees grandchildren in the job") {
+    Vec<char> cmd = {};
+    sleeper_cmdline(&cmd, 30000);
+    ProcOpts o = {};
+    o.cmdline = cmd.data;
+    Proc p;
+    char err[256];
+    CHECKF(proc_spawn(&p, &o, err, sizeof(err)), "%s", err);
+    const char* self_base = strrchr(self_exe8(), '\\') + 1;
+    const char* const SELF[] = { "bash.exe", self_base };
+    const char* const OTHER[] = { "bash.exe", "pwsh.exe" };
+    bool seen = false;
+    for (u32 i = 0; i < 250 && !seen; ++i) {        // the grandchild starts a moment after cmd
+        seen = proc_job_runs_any(&p, SELF, 2);
+        if (!seen) Sleep(20);
+    }
+    CHECK(seen);
+    CHECK(!proc_job_runs_any(&p, OTHER, 2));
+    proc_kill(&p);
+    CHECK(proc_wait_output(&p, 5000));
+    CHECK(!proc_job_runs_any(&p, SELF, 2));
+    proc_close(&p);
+    CHECK(!proc_job_runs_any(&p, SELF, 2));         // closed: no job
+    vec_free(&cmd);
+}
+
+// <temp>\<dir>\<name>: a copy of System32\hostname.exe (harmless; prints the computer name).
+static bool plant_hostname(const char* dir8, const wchar_t* name) {
+    wchar_t dir[PATH_CAP], to[PATH_CAP], from[PATH_CAP];
+    wide_from_utf8(dir, PATH_CAP, dir8);
+    CreateDirectoryW(dir, nullptr);
+    swprintf(to, PATH_CAP, L"%s\\%s", dir, name);
+    const UINT n = GetSystemDirectoryW(from, PATH_CAP);
+    if (!n || n >= PATH_CAP - 32) return false;
+    swprintf(from + n, PATH_CAP - n, L"\\hostname.exe");
+    return CopyFileW(from, to, FALSE) != 0;
+}
+
+// The test process's own NoDefaultCurrentDirectoryInExePath (a shell may set it) is cleared while a test runs and
+// put back after: with it, Windows' own search skips the current directory too.
+struct NoCwdExeSaved {
+    wchar_t value[64];
+    bool had;
+};
+static NoCwdExeSaved no_cwd_exe_clear() {
+    NoCwdExeSaved s = {};
+    const DWORD n = GetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", s.value, ARRAY_COUNT(s.value));
+    s.had = n && n < ARRAY_COUNT(s.value);
+    SetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", nullptr);
+    return s;
+}
+static void no_cwd_exe_restore(const NoCwdExeSaved* s) {
+    SetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", s->had ? s->value : nullptr);
+}
+
+// Runs `cmdline` (search mode, cwd, flags); true when it started. stdout + stderr in `out` (NUL-terminated).
+static bool run_line(const char* cmdline, u8 search, const char* cwd, u32 flags, Vec<char>* out, char* err, u32 cap,
+                     const char* const* env = nullptr, u32 env_count = 0) {
+    ProcOpts o = {};
+    o.cmdline = cmdline;
+    o.search = search;
+    o.cwd = cwd;
+    o.flags = flags;
+    o.env = env;
+    o.env_count = env_count;
+    Proc p;
+    if (!proc_spawn(&p, &o, err, cap)) return false;
+    proc_wait(&p, 10000, nullptr);
+    proc_wait_output(&p, 2000);
+    out->count = 0;
+    proc_take(&p, out);
+    vec_push(out, '\0');
+    proc_close(&p);
+    return true;
+}
+
+TEST(test_os_proc_search_system, "os/proc: PROC_SEARCH_SYSTEM never runs a bare name planted in the current directory") {
+    char dir[PATH_CAP];
+    test_temp_path8("search-system", dir, sizeof(dir));
+    CHECK(plant_hostname(dir, L"cmd.exe"));
+    CHECK(plant_hostname(dir, L"zc-sec-planted.exe"));
+    const NoCwdExeSaved env = no_cwd_exe_clear();
+    wchar_t wdir[PATH_CAP], saved[PATH_CAP];
+    wide_from_utf8(wdir, PATH_CAP, dir);
+    const DWORD sn = GetCurrentDirectoryW(PATH_CAP, saved);
+    CHECK(sn && sn < PATH_CAP && SetCurrentDirectoryW(wdir));
+
+    Vec<char> out = {}, planted = {}, quoted = {}, legacy = {};
+    char err[512] = "", err2[512] = "", err3[512] = "";
+    const bool started = run_line("cmd.exe /d /c echo sec-marker", PROC_SEARCH_SYSTEM, nullptr, 0, &out, err, sizeof(err));
+    const bool planted_ran = run_line("zc-sec-planted.exe", PROC_SEARCH_SYSTEM, nullptr, 0, &planted, err2, sizeof(err2));
+    const bool quoted_started = run_line("\"cmd\" /d /c echo sec-quoted", PROC_SEARCH_SYSTEM, nullptr, 0, &quoted, err3, sizeof(err3));
+    // Windows' own search (PROC_SEARCH_LEGACY) does take the planted copy: what the mode is for.
+    char err4[512] = "";
+    const bool legacy_ran = run_line("zc-sec-planted.exe", PROC_SEARCH_LEGACY, nullptr, 0, &legacy, err4, sizeof(err4));
+    SetCurrentDirectoryW(saved);
+    no_cwd_exe_restore(&env);
+
+    CHECKF(started && out.data && strstr(out.data, "sec-marker"), "%s / %s", err, out.data ? out.data : "");
+    CHECKF(!planted_ran && strstr(err2, "wasn't found"), "the planted program ran (%s)", err2);
+    CHECKF(quoted_started && quoted.data && strstr(quoted.data, "sec-quoted"), "%s / %s", err3, quoted.data ? quoted.data : "");
+    CHECKF(legacy_ran, "legacy search: %s", err4);
+    char found[PATH_CAP];
+    CHECK(proc_find_exe_ex("cmd", PROC_SEARCH_SYSTEM, nullptr, found, sizeof(found)) && !strstr(found, dir));
+    CHECK(!proc_find_exe_ex("zc-sec-planted.exe", PROC_SEARCH_SYSTEM, nullptr, found, sizeof(found)));
+    vec_free(&out);
+    vec_free(&planted);
+    vec_free(&quoted);
+    vec_free(&legacy);
+}
+
+TEST(test_os_proc_no_cwd_exe, "os/proc: children don't run programs planted in their working directory (cmd.exe)") {
+    // The child's working directory (a project folder) holds a "whoami.exe" that is really hostname.exe.
+    char dir[PATH_CAP];
+    test_temp_path8("child-cwd", dir, sizeof(dir));
+    CHECK(plant_hostname(dir, L"whoami.exe"));
+    const NoCwdExeSaved env = no_cwd_exe_clear();
+    Vec<char> out = {}, host = {};
+    char err[512] = "";
+    CHECKF(run_line("hostname.exe", PROC_SEARCH_SYSTEM, nullptr, 0, &host, err, sizeof(err)), "%s", err);
+    CHECKF(run_line("cmd.exe /d /c whoami", PROC_SEARCH_SYSTEM, dir, 0, &out, err, sizeof(err)), "%s", err);
+    // The planted whoami is hostname.exe; the real one prints the user name.
+    CHECKF(out.data && host.data && strcmp(out.data, host.data) != 0, "the planted whoami ran: %s", out.data ? out.data : "");
+    {
+        const char* line = "cmd.exe /d /c echo [%NoDefaultCurrentDirectoryInExePath%]";
+        CHECK(run_line(line, PROC_SEARCH_SYSTEM, dir, 0, &out, err, sizeof(err)));
+        CHECKF(out.data && strstr(out.data, "[1]"), "%s", out.data ? out.data : "");
+        // Opted out, or the caller decides through env ("NAME=" removes): not set.
+        CHECK(run_line(line, PROC_SEARCH_SYSTEM, dir, PROC_CWD_EXE_SEARCH, &out, err, sizeof(err)));
+        CHECKF(out.data && strstr(out.data, "[%NoDefault"), "%s", out.data ? out.data : "");
+        const char* removed[] = { "NoDefaultCurrentDirectoryInExePath=" };
+        CHECK(run_line(line, PROC_SEARCH_SYSTEM, dir, 0, &out, err, sizeof(err), removed, 1));
+        CHECKF(out.data && strstr(out.data, "[%NoDefault"), "%s", out.data ? out.data : "");
+    }
+    no_cwd_exe_restore(&env);
+    vec_free(&host);
+    vec_free(&out);
+}

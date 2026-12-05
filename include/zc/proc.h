@@ -49,6 +49,8 @@ enum ProcFlags : u32 {
                                 // only the child) instead of failing the spawn
     PROC_NO_JOB = 64,           // no job at all: kill / cancel / timeout end only the child, not its tree
     PROC_KEEP_HEAD = 128,       // proc_run: stdout_keep / stderr_keep keep only the first bytes (no "[...]" + tail)
+    PROC_CWD_EXE_SEARCH = 256,  // proc_spawn / proc_run: don't add NoDefaultCurrentDirectoryInExePath=1 to the
+                                // child's environment (see ProcOpts.env)
 };
 
 enum ProcSearch : u8 {
@@ -66,6 +68,11 @@ enum ProcSearch : u8 {
     // Windows' own rules: cmdline only = CreateProcessW(nullptr, cmdline) (searches this exe's directory, the current
     // directory, System32, Windows, PATH); exe = used as given as lpApplicationName.
     PROC_SEARCH_LEGACY,
+    // Windows' rules without the current directory (multi-acc-ade): a bare .exe / .com name ("cmd.exe", "git") is
+    // looked for in this exe's directory, System32, Windows, then the absolute PATH entries, and passed as
+    // lpApplicationName; not found = error (a copy planted in the current directory never runs). Anything else (a
+    // path, another extension such as .cmd) is left to CreateProcessW as with PROC_SEARCH_LEGACY.
+    PROC_SEARCH_SYSTEM,
 };
 
 typedef void (*ProcOutputFn)(void* user, const char* bytes, u32 len);    // called on a reader thread
@@ -79,8 +86,12 @@ struct ProcOpts {
     const char* bin_dir;                // searched before PATH (may be null)
     u8 search;                          // ProcSearch
     const char* cwd;                    // null / "" = inherit
-    const char* const* env;             // "NAME=value" entries added to / overriding the inherited environment
-    u32 env_count;                      // (case-insensitive names; the last entry for a name wins); "NAME=" removes
+    // "NAME=value" entries added to / overriding the inherited environment (case-insensitive names; the last entry
+    // for a name wins); "NAME=" removes. proc_spawn / proc_run children also get NoDefaultCurrentDirectoryInExePath=1
+    // unless the environment or `env` names it, or PROC_CWD_EXE_SEARCH: cmd.exe, SearchPath and Node then don't run
+    // a program found in the child's working directory (a project folder) for a bare command name.
+    const char* const* env;
+    u32 env_count;
     const char* path_prepend;           // directory put first on PATH; may be null
     u32 flags;                          // ProcFlags
     bool new_console;                   // own visible console (interactive tools), no pipes / capture
@@ -138,6 +149,9 @@ void proc_take(Proc* p, Vec<char>* out, bool err_stream = false);
 bool proc_write(Proc* p, const void* data, u32 len);
 void proc_close_stdin(Proc* p);
 void proc_kill(Proc* p);        // terminates the whole job (no job: the process)
+// True when a process in p's job (the child or anything it started) runs one of `exe_names`: base names
+// ("bash.exe"), case-insensitive. Looks at the first 256 processes; false without a job.
+bool proc_job_runs_any(const Proc* p, const char* const* exe_names, u32 n);
 // Kills what is still running, joins the reader threads and frees everything. Safe on a zeroed Proc. A reader
 // stuck past ~4 s (a process outside the job holds the pipe) is abandoned: its memory is leaked, never freed under it.
 void proc_close(Proc* p);
@@ -179,6 +193,10 @@ inline bool proc_find_exe(const char* name, const char* bin_dir, char* out, u32 
 // Appends one argument to a command line (a space first unless empty), quoted per the MSVC CRT /
 // CommandLineToArgvW rules. One algorithm, UTF-8 and UTF-16.
 void cmdline_arg(Vec<char>* cmd, const char* arg);
+// The same for a line cmd.exe parses first (a .cmd / .bat run through "cmd /s /c"): arguments holding cmd's
+// operators (& | < > ^ ( )) are quoted too, so they stay text. False (nothing appended) for an argument cmd can't
+// pass through unchanged: '"' (ends the quoting), '%' / '!' (variables expand even inside quotes), line breaks.
+bool cmdline_arg_cmd(Vec<char>* cmd, const char* arg);
 void proc_quote_arg(Vec<wchar_t>* cmd, const wchar_t* arg);
 
 // proc_run keeps stderr up to this many bytes: the first half, "[...]", then the latest output.
