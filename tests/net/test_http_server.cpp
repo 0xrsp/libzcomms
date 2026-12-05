@@ -32,6 +32,7 @@ struct TestHttpServer {
     HANDLE accept_thread;
     CRITICAL_SECTION cs;
     HANDLE conns[THS_MAX_CONNS];
+    SOCKET socks[THS_MAX_CONNS];
     u32 conn_count;
 };
 
@@ -40,6 +41,7 @@ namespace {
 struct Conn {
     TestHttpServer* srv;
     SOCKET s;
+    u32 slot;
 };
 
 struct Request {
@@ -199,6 +201,9 @@ DWORD WINAPI conn_thread(void* p) {
     setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof(to));
     char tmp[256];
     while (recv(c.s, tmp, sizeof(tmp), 0) > 0) {}
+    EnterCriticalSection(&c.srv->cs);
+    c.srv->socks[c.slot] = INVALID_SOCKET;
+    LeaveCriticalSection(&c.srv->cs);
     closesocket(c.s);
     return 0;
 }
@@ -211,14 +216,24 @@ DWORD WINAPI accept_thread(void* p) {
             if (WaitForSingleObject(srv->stop, 0) == WAIT_OBJECT_0) return 0;
             continue;
         }
+        DWORD to = 15000;
+        setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof(to));
         Conn* c = (Conn*)malloc(sizeof(Conn));
         HANDLE t = nullptr;
         EnterCriticalSection(&srv->cs);
         if (c && srv->conn_count < THS_MAX_CONNS) {
+            const u32 slot = srv->conn_count;
             c->srv = srv;
             c->s = s;
+            c->slot = slot;
+            srv->socks[slot] = s;
             t = CreateThread(nullptr, 0, conn_thread, c, 0, nullptr);
-            if (t) srv->conns[srv->conn_count++] = t;
+            if (t) {
+                srv->conns[slot] = t;
+                ++srv->conn_count;
+            } else {
+                srv->socks[slot] = INVALID_SOCKET;
+            }
         }
         LeaveCriticalSection(&srv->cs);
         if (!t) {
@@ -234,13 +249,14 @@ TestHttpServer* ths_start() {
     WSADATA wd;
     if (WSAStartup(MAKEWORD(2, 2), &wd) != 0) return nullptr;
     TestHttpServer* srv = (TestHttpServer*)calloc(1, sizeof(TestHttpServer));
+    for (u32 i = 0; i < THS_MAX_CONNS; ++i) srv->socks[i] = INVALID_SOCKET;
     srv->listen_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     sockaddr_in a = {};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int alen = sizeof(a);
     if (srv->listen_sock == INVALID_SOCKET || bind(srv->listen_sock, (sockaddr*)&a, sizeof(a)) != 0 ||
-        listen(srv->listen_sock, 64) != 0 || getsockname(srv->listen_sock, (sockaddr*)&a, &alen) != 0) {
+        listen(srv->listen_sock, SOMAXCONN) != 0 || getsockname(srv->listen_sock, (sockaddr*)&a, &alen) != 0) {
         if (srv->listen_sock != INVALID_SOCKET) closesocket(srv->listen_sock);
         free(srv);
         WSACleanup();
@@ -264,6 +280,10 @@ void ths_stop(TestHttpServer* srv) {
     closesocket(srv->listen_sock);
     WaitForSingleObject(srv->accept_thread, INFINITE);
     CloseHandle(srv->accept_thread);
+    EnterCriticalSection(&srv->cs);
+    for (u32 i = 0; i < srv->conn_count; ++i)
+        if (srv->socks[i] != INVALID_SOCKET) shutdown(srv->socks[i], SD_BOTH);
+    LeaveCriticalSection(&srv->cs);
     for (u32 i = 0; i < srv->conn_count; ++i) {
         WaitForSingleObject(srv->conns[i], INFINITE);
         CloseHandle(srv->conns[i]);

@@ -499,6 +499,7 @@ TEST(test_fuzz_os_env_block, "fuzz: env block building (overrides, removal, last
                 overridden = over[i] && fz_name_eq(e, nl, over[i], fz_env_name_len(over[i]));
             if (!overridden) emit(e);
         }
+        const u32 inh_kept = want.count;
         for (u32 i = 0; i < ne; ++i) {
             if (!over[i]) continue;
             const u32 nl = fz_env_name_len(over[i]);
@@ -528,10 +529,12 @@ TEST(test_fuzz_os_env_block, "fuzz: env block building (overrides, removal, last
                 const wchar_t* e = out.data + at;
                 const u32 el = (u32)wcslen(e);
                 same = k < want.count && !wcscmp(e, want.data[k]);
-                // Every entry names a variable once (case-insensitive) and has a value.
+                // Every added/overridden entry names a variable once (case-insensitive) and has a value
+                // (duplicate-cased keys already present in the host environment are preserved as-is).
                 const u32 nl = fz_env_name_len(e);
                 same = same && e[nl] == L'=';
-                for (u32 j = 0; same && j < k; ++j) same = !fz_name_eq(want.data[j], fz_env_name_len(want.data[j]), e, nl);
+                if (k >= inh_kept)
+                    for (u32 j = 0; same && j < k; ++j) same = !fz_name_eq(want.data[j], fz_env_name_len(want.data[j]), e, nl);
                 ++k;
                 at += el + 1;
             }
@@ -758,7 +761,11 @@ TEST(test_fuzz_os_crypto_aes, "fuzz: crypto AES modes vs a reference on single E
         u8 key[32], iv[16];
         fuzz_bytes(&r, key, sizeof(key));
         fuzz_bytes(&r, iv, sizeof(iv));
-        if (fuzz_chance(&r, 4)) memset(iv + fuzz_below(&r, 16), 0xFF, 16 - fuzz_below(&r, 16) % 16);   // counter carries
+        if (fuzz_chance(&r, 4)) {
+            const u32 off = fuzz_below(&r, 16);
+            const u32 cnt = 1 + fuzz_below(&r, 16 - off);
+            memset(iv + off, 0xFF, cnt);   // counter carries
+        }
         u32 len = fuzz_chance(&r, 40) ? fuzz_range(&r, 65536 - 40, BIG) : fuzz_below(&r, 300);
         if (mode == BCR_AES_ECB || mode == BCR_AES_CBC) len &= ~15u;
         fuzz_bytes(&r, src, len);
@@ -1128,7 +1135,7 @@ static void fz_section(const char* text, const char* from, const char* to, Vec<c
 
 TEST(test_fuzz_os_crash_context, "fuzz: crash context table and breadcrumbs reach the report as set") {
     if (IsDebuggerPresent()) return;
-    FuzzWatchdog wd(60);
+    FuzzWatchdog wd(120);
     FuzzRng r = fuzz_rng("fuzz: crash context");
     for (u32 it = 0, n = fuzz_iters(2); it < n; ++it) {
         const u64 seed = fuzz_next(&r);

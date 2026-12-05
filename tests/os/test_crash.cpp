@@ -21,7 +21,7 @@ HANDLE s_companion_stop;
 static DWORD WINAPI companion_thread_fn(void*) {
     crash_thread_init(L"crash-test-companion");
     SetEvent(s_companion_ready);
-    WaitForSingleObject(s_companion_stop, 10000);
+    WaitForSingleObject(s_companion_stop, INFINITE);
     return 0;
 }
 
@@ -89,7 +89,7 @@ TEST_EARLY(os_crash_helper) {
         s_companion_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         HANDLE th = CreateThread(nullptr, 0, companion_thread_fn, nullptr, 0, nullptr);
         if (th) {
-            WaitForSingleObject(s_companion_ready, 5000);
+            WaitForSingleObject(s_companion_ready, 15000);
             CloseHandle(th);
         }
         crash_breadcrumb_always("crash-test", "about to deref null+0x%x", 0x28);

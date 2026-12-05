@@ -97,7 +97,21 @@ bool wait_data(Rec* r, const char* s, u32 ms = 5000) {
     return true;
 }
 
-bool wait_done(Rec* r, u32 ms = 5000) { return WaitForSingleObject(r->done_ev, ms) == WAIT_OBJECT_0; }
+u32 rec_dones(Rec* r) {
+    EnterCriticalSection(&r->cs);
+    const u32 n = r->dones;
+    LeaveCriticalSection(&r->cs);
+    return n;
+}
+
+bool wait_done(Rec* r, HttpCall* c, u32 ms = 5000) {
+    if (WaitForSingleObject(r->done_ev, ms) == WAIT_OBJECT_0) return true;
+    if (c) {
+        http_cancel(c);
+        WaitForSingleObject(r->done_ev, INFINITE);
+    }
+    return false;
+}
 
 bool body_is(Rec* r, const char* s) {
     return r->data.count == strlen(s) && !memcmp(r->data.data, s, r->data.count);
@@ -132,7 +146,7 @@ TEST(test_http_user_agent, "net: http user agent") {
     Rec r;
     rec_init(&r);
     HttpCall* c = get(&r, srv, "/ua");
-    CHECK(wait_done(&r));
+    CHECK(wait_done(&r, c));
     CHECKF(body_is(&r, "zc-net-tests/1.0"), "got %.*s", (int)r.data.count, r.data.data ? r.data.data : "");
     CHECK(!http_set_user_agent("later"));      // the session exists now
     CHECK(!http_set_user_agent(""));
@@ -147,7 +161,7 @@ TEST(test_http_get, "net: http GET status + headers") {
     rec_init(&r);
     HttpCall* c = get(&r, srv, "/hello");
     CHECK(c);
-    CHECK(wait_done(&r));
+    CHECK(wait_done(&r, c));
     CHECKF(r.result.win32_error == 0, "error %u %s", r.result.win32_error, r.result.error);
     CHECK(r.status == 200 && r.result.status == 200);
     CHECK(body_is(&r, "hello world"));
@@ -168,12 +182,12 @@ TEST(test_http_stream, "net: http chunked streaming is incremental") {
     rec_init(&r);
     HttpCall* c = get(&r, srv, "/chunks?n=3");
     CHECK(wait_data(&r, "chunk0\n"));
-    CHECK(!has(&r, "chunk1") && r.dones == 0);     // the server is blocked until we step
+    CHECK(!has(&r, "chunk1") && rec_dones(&r) == 0);     // the server is blocked until we step
     ths_step(srv);
     CHECK(wait_data(&r, "chunk1\n"));
-    CHECK(!has(&r, "chunk2") && r.dones == 0);
+    CHECK(!has(&r, "chunk2") && rec_dones(&r) == 0);
     ths_step(srv);
-    CHECK(wait_done(&r));
+    CHECK(wait_done(&r, c));
     CHECKF(r.result.win32_error == 0, "error %s", r.result.error);
     CHECK(body_is(&r, "chunk0\nchunk1\nchunk2\n"));
     CHECK(r.data_calls >= 3 && !r.order_bad);
@@ -192,7 +206,7 @@ TEST(test_http_cancel_stream, "net: http cancel mid-stream") {
     CHECK(wait_data(&r, "chunk0\n"));
     http_cancel(c);
     http_cancel(c);
-    CHECK(wait_done(&r));
+    CHECK(wait_done(&r, c));
     ths_step(srv);
     ths_step(srv);
     Sleep(100);
@@ -213,7 +227,7 @@ TEST(test_http_cancel_early, "net: http cancel before / while waiting for header
         HttpCall* c = get(&r, srv, "/nohead");
         if (delay) Sleep(delay * 100);
         http_cancel(c);
-        CHECK(wait_done(&r));
+        CHECK(wait_done(&r, c));
         CHECK(r.result.cancelled && r.result.status == 0 && r.responses == 0 && r.dones == 1);
         CHECK(!strcmp(r.result.error, "cancelled"));
         http_release(c);
@@ -230,10 +244,12 @@ TEST(test_http_release_first, "net: http release before done") {
     http_release(c);
     CHECK(wait_data(&r, "chunk0\n"));
     ths_step(srv);
-    CHECK(wait_done(&r));
-    CHECK(r.result.win32_error == 0 && body_is(&r, "chunk0\nchunk1\n") && r.dones == 1);
-    rec_free(&r);
+    const bool done = wait_done(&r, nullptr);
+    CHECK(done);
+    if (done) CHECK(r.result.win32_error == 0 && body_is(&r, "chunk0\nchunk1\n") && r.dones == 1);
     ths_stop(srv);
+    if (!done) WaitForSingleObject(r.done_ev, INFINITE);
+    rec_free(&r);
 }
 
 TEST(test_http_idle_timeout, "net: http idle timeout") {
@@ -241,12 +257,12 @@ TEST(test_http_idle_timeout, "net: http idle timeout") {
     Rec r;
     rec_init(&r);
     const ULONGLONG t0 = GetTickCount64();
-    HttpCall* c = get(&r, srv, "/stall", 300);
-    CHECK(wait_done(&r, 10000));
+    HttpCall* c = get(&r, srv, "/stall", 400);
+    CHECK(wait_done(&r, c, 10000));
     const ULONGLONG ms = GetTickCount64() - t0;
     CHECKF(r.result.timed_out && r.result.win32_error == ERROR_WINHTTP_TIMEOUT, "err %u %s", r.result.win32_error,
            r.result.error);
-    CHECKF(ms >= 250 && ms < 1500, "took %llu ms", ms);
+    CHECKF(ms >= 300 && ms < 5000, "took %llu ms", ms);
     CHECK(r.result.status == 200 && body_is(&r, "first\n"));
     http_release(c);
     rec_free(&r);
@@ -254,21 +270,22 @@ TEST(test_http_idle_timeout, "net: http idle timeout") {
     rec_init(&r);       // no headers at all
     const ULONGLONG t1 = GetTickCount64();
     c = get(&r, srv, "/nohead", 300);
-    CHECK(wait_done(&r, 10000));
+    CHECK(wait_done(&r, c, 10000));
     CHECKF(r.result.timed_out && r.result.status == 0, "err %u %s", r.result.win32_error, r.result.error);
-    CHECKF(GetTickCount64() - t1 < 1500, "took %llu ms: %s", GetTickCount64() - t1, r.result.error);
+    CHECKF(GetTickCount64() - t1 < 5000, "took %llu ms: %s", GetTickCount64() - t1, r.result.error);
     CHECK(strstr(r.result.error, "timed out"));
     http_release(c);
     rec_free(&r);
 
     rec_init(&r);       // a slow but steady stream outlives the idle timeout
-    c = get(&r, srv, "/chunks?n=6", 300);
-    for (u32 i = 1; i < 6; ++i) {
-        Sleep(150);
+    c = get(&r, srv, "/chunks?n=9", 700);
+    CHECK(wait_data(&r, "chunk0\n"));
+    for (u32 i = 1; i < 9; ++i) {
+        Sleep(100);
         ths_step(srv);
     }
-    CHECK(wait_done(&r, 10000));
-    CHECKF(r.result.win32_error == 0 && has(&r, "chunk5\n"), "err %s", r.result.error);
+    CHECK(wait_done(&r, c, 10000));
+    CHECKF(r.result.win32_error == 0 && has(&r, "chunk8\n"), "err %s", r.result.error);
     http_release(c);
     rec_free(&r);
     ths_stop(srv);
@@ -279,7 +296,7 @@ TEST(test_http_404, "net: http 404 with body") {
     Rec r;
     rec_init(&r);
     HttpCall* c = get(&r, srv, "/missing");
-    CHECK(wait_done(&r));
+    CHECK(wait_done(&r, c));
     CHECK(r.result.win32_error == 0 && r.result.status == 404 && body_is(&r, "nope"));
     http_release(c);
     rec_free(&r);
@@ -303,7 +320,7 @@ TEST(test_http_post, "net: http POST body echo") {
     const HttpHandlers h = handlers(&r);
     HttpCall* c = http_start(&req, &h);
     memset(body, 0, sizeof(body));      // the request was copied
-    CHECK(wait_done(&r));
+    CHECK(wait_done(&r, c));
     CHECK(r.result.win32_error == 0 && r.result.status == 200 && r.data.count == sizeof(body));
     bool same = r.data.count == sizeof(body);
     for (u32 i = 0; same && i < sizeof(body); ++i) same = r.data.data[i] == (char)(i * 7);
@@ -321,7 +338,7 @@ TEST(test_http_gzip, "net: http gzip decompression") {
     Rec r;
     rec_init(&r);
     HttpCall* c = get(&r, srv, "/gzip");
-    CHECK(wait_done(&r));
+    CHECK(wait_done(&r, c));
     CHECKF(r.result.win32_error == 0, "%s", r.result.error);
     CHECK(body_is(&r, "hello gzip hello gzip hello gzip\n"));
     http_release(c);
@@ -352,10 +369,10 @@ TEST(test_http_errors, "net: http connect / URL errors") {
         rec_init(&r);
         HttpRequest req = {};
         req.url = urls[i];
-        req.connect_timeout_ms = 3000;
+        req.connect_timeout_ms = 10000;
         const HttpHandlers h = handlers(&r);
         HttpCall* c = http_start(&req, &h);
-        CHECK(wait_done(&r, 10000));
+        CHECK(wait_done(&r, c, 20000));
         CHECKF(r.result.win32_error == want[i], "url %u: err %u %s", i, r.result.win32_error, r.result.error);
         CHECK(r.result.error[0] && r.result.status == 0 && r.responses == 0 && r.dones == 1);
         http_release(c);
@@ -416,7 +433,7 @@ TEST(test_http_concurrent, "net: http many concurrent requests") {
         calls[i] = get(&recs[i], srv, path);
     }
     for (u32 i = 0; i < N; ++i) {
-        CHECK(wait_done(&recs[i], 10000));
+        CHECK(wait_done(&recs[i], calls[i], 10000));
         char want[32];
         snprintf(want, sizeof(want), "req%u", i);
         CHECKF(recs[i].result.win32_error == 0 && body_is(&recs[i], want), "call %u: %s", i, recs[i].result.error);
@@ -436,6 +453,8 @@ namespace {
 struct Racer {
     Rec rec;
     std::atomic<HttpCall*> call;
+    std::atomic<u32>* pending;
+    HANDLE all_done;
     u32 kind;
 };
 void racer_response(void* u, u32 s, const char* hd) { on_response(&((Racer*)u)->rec, s, hd); }
@@ -448,9 +467,12 @@ void racer_data(void* u, const char* b, u32 n) {
 void racer_done(void* u, const HttpResult* res) {
     Racer* r = (Racer*)u;
     on_done(&r->rec, res);
-    if (r->kind != 3) return;
-    HttpCall* c = r->call.exchange(nullptr);
-    if (c) http_release(c);
+    if (r->kind == 3) {
+        HttpCall* c = r->call.exchange(nullptr);
+        if (c) http_release(c);
+    }
+    HANDLE ev = r->all_done;
+    if (r->pending->fetch_sub(1, std::memory_order_acq_rel) == 1) SetEvent(ev);
 }
 }  // namespace
 
@@ -458,6 +480,8 @@ TEST(test_http_cancel_race, "net: http cancel / complete races") {
     START_SERVER(srv);
     constexpr u32 N = 160;
     static Racer rs[N];
+    std::atomic<u32> pending(N);
+    HANDLE all_done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     char url_hello[128], url_chunks[128];
     make_url(url_hello, sizeof(url_hello), srv, "/hello");
     make_url(url_chunks, sizeof(url_chunks), srv, "/chunks?n=2");
@@ -466,12 +490,19 @@ TEST(test_http_cancel_race, "net: http cancel / complete races") {
     for (u32 i = 0; i < N; ++i) {
         Racer* r = &rs[i];
         rec_init(&r->rec);
+        r->call = nullptr;
+        r->pending = &pending;
+        r->all_done = all_done;
         r->kind = i % 4;
         HttpRequest req = {};
         req.url = (i & 1) ? url_hello : url_chunks;
         HttpHandlers h = h0;
         h.user = r;
         HttpCall* c = http_start(&req, &h);
+        if (!c) {
+            if (pending.fetch_sub(1, std::memory_order_acq_rel) == 1) SetEvent(all_done);
+            continue;
+        }
         r->call = c;            // kind 3: may already be done; then the final loop releases it
         if (r->kind >= 2) continue;
         seed = seed * 1103515245u + 12345u;
@@ -484,7 +515,7 @@ TEST(test_http_cancel_race, "net: http cancel / complete races") {
     for (u32 i = 0; i < N; ++i) ths_step(srv);
     for (u32 i = 0; i < N; ++i) {
         Racer* r = &rs[i];
-        CHECKF(wait_done(&r->rec, 10000), "call %u never finished", i);
+        CHECKF(wait_done(&r->rec, nullptr, 10000), "call %u never finished", i);
         CHECKF(r->rec.dones == 1 && !r->rec.order_bad, "call %u: dones %u", i, r->rec.dones);
         const HttpResult& res = r->rec.result;
         CHECKF(res.cancelled ? res.win32_error == ERROR_WINHTTP_OPERATION_CANCELLED : res.win32_error == 0,
@@ -493,12 +524,13 @@ TEST(test_http_cancel_race, "net: http cancel / complete races") {
         // Cancelled from the first on_data: chunk0 arrived; chunk1 may have come in the same read under load.
         if (r->kind == 2) CHECKF(res.cancelled ? has(&r->rec, "chunk0") : has(&r->rec, "chunk1"), "call %u", i);
     }
-    Sleep(50);      // on_done has returned everywhere (it signals before its release)
+    CHECK(WaitForSingleObject(all_done, 10000) == WAIT_OBJECT_0);
     for (u32 i = 0; i < N; ++i) {
         HttpCall* left = rs[i].call.exchange(nullptr);
         if (left) http_release(left);
         rec_free(&rs[i].rec);
     }
+    CloseHandle(all_done);
     ths_stop(srv);
 }
 

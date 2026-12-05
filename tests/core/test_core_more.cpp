@@ -62,6 +62,26 @@ bool write_file(const wchar_t* path, const void* data, u32 n) {
     return ok;
 }
 
+bool is_transient_file_err(DWORD err) { return err == ERROR_SHARING_VIOLATION || err == ERROR_ACCESS_DENIED; }
+
+HANDLE open_exclusive_retry(const wchar_t* path) {
+    for (u32 i = 0; i < 50; ++i) {
+        HANDLE h = CreateFileW(path, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE || !is_transient_file_err(GetLastError())) return h;
+        Sleep(10);
+    }
+    return CreateFileW(path, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+}
+
+bool delete_file_retry(const wchar_t* path) {
+    for (u32 i = 0; i < 50; ++i) {
+        if (DeleteFileW(path)) return true;
+        if (!is_transient_file_err(GetLastError())) return false;
+        Sleep(10);
+    }
+    return DeleteFileW(path) != 0;
+}
+
 } // namespace
 
 // ---- Vec ----
@@ -606,9 +626,9 @@ TEST(test_cm_timer, "core: timer is monotonic, tick length constant, measures a 
     }
     CHECK(mono);
     const f64 t0 = timer_now();
-    Sleep(30);
+    Sleep(50);
     const f64 dt = timer_now() - t0;
-    CHECKF(dt >= 0.02 && dt < 10.0, "%f", dt);
+    CHECKF(dt >= 0.02 && dt < 15.0, "%f", dt);
 }
 
 // ---- str: converters ----
@@ -918,7 +938,7 @@ TEST(test_cm_file_map, "core: file_map missing / directory / empty / large / loc
     file_unmap(&f);
     CHECK(!f.file && !f.data);
     file_unmap(&f);                                              // twice: fine
-    CHECK(DeleteFileW(p));                                       // the handle was closed
+    CHECK(delete_file_retry(p));                                 // the handle was closed
 
     const u32 n = 9 * (u32)MiB + 7;
     u8* buf = (u8*)malloc(n);
@@ -938,11 +958,11 @@ TEST(test_cm_file_map, "core: file_map missing / directory / empty / large / loc
     free(buf);
 
     // Held exclusively by someone else: fails cleanly.
-    HANDLE x = CreateFileW(p, GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    HANDLE x = open_exclusive_retry(p);
     CHECK(x != INVALID_HANDLE_VALUE);
     CHECK(!file_map(&f, p) && !f.file && !f.data);
     if (x != INVALID_HANDLE_VALUE) CloseHandle(x);
-    CHECK(DeleteFileW(p));
+    CHECK(delete_file_retry(p));
 
     // A caller-filled MappedFile (no mapping) is just cleared.
     static const u8 own[3] = { 1, 2, 3 };

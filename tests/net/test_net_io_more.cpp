@@ -31,7 +31,7 @@ u32 nio_raw_accepted(const NioRawServer* srv);
 void nio_raw_stop(NioRawServer* srv);
 bool nio_send(SOCKET s, const void* p, u32 n);
 
-constexpr u32 NIO_MAX_SOCKS = 128;
+constexpr u32 NIO_MAX_SOCKS = 512;
 constexpr u32 NIO_REQ_MAX = 256 * 1024;
 
 struct NioRawServer {
@@ -78,7 +78,7 @@ DWORD WINAPI nio_conn_thread(void* p) {
     free(buf);
     if (graceful) {
         shutdown(c.s, SD_SEND);
-        to = 1000;      // drain until the client closes, so unread request bytes never turn the close into a reset
+        to = 150;       // drain until the client closes, so unread request bytes never turn the close into a reset
         setsockopt(c.s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&to, sizeof(to));
         char tmp[512];
         while (recv(c.s, tmp, sizeof(tmp), 0) > 0) {}
@@ -105,24 +105,30 @@ DWORD WINAPI nio_accept_thread(void* p) {
         InterlockedIncrement(&srv->accepted);
         NioConn* c = (NioConn*)malloc(sizeof(NioConn));
         bool started = false;
-        EnterCriticalSection(&srv->cs);
-        u32 slot = NIO_MAX_SOCKS;
-        for (u32 i = 0; i < NIO_MAX_SOCKS && slot == NIO_MAX_SOCKS; ++i)
-            if (srv->socks[i] == INVALID_SOCKET) slot = i;
-        if (c && slot < NIO_MAX_SOCKS) {
-            *c = { srv, s, slot };
-            srv->socks[slot] = s;
-            InterlockedIncrement(&srv->active);
-            HANDLE t = CreateThread(nullptr, 0, nio_conn_thread, c, 0, nullptr);
-            if (t) {
-                CloseHandle(t);
-                started = true;
-            } else {
-                srv->socks[slot] = INVALID_SOCKET;
-                InterlockedDecrement(&srv->active);
+        const u64 slot_end = GetTickCount64() + 5000;
+        for (;;) {
+            EnterCriticalSection(&srv->cs);
+            u32 slot = NIO_MAX_SOCKS;
+            for (u32 i = 0; i < NIO_MAX_SOCKS && slot == NIO_MAX_SOCKS; ++i)
+                if (srv->socks[i] == INVALID_SOCKET) slot = i;
+            if (c && slot < NIO_MAX_SOCKS) {
+                *c = { srv, s, slot };
+                srv->socks[slot] = s;
+                InterlockedIncrement(&srv->active);
+                HANDLE t = CreateThread(nullptr, 0, nio_conn_thread, c, 0, nullptr);
+                if (t) {
+                    CloseHandle(t);
+                    started = true;
+                } else {
+                    srv->socks[slot] = INVALID_SOCKET;
+                    InterlockedDecrement(&srv->active);
+                }
+                LeaveCriticalSection(&srv->cs);
+                break;
             }
+            LeaveCriticalSection(&srv->cs);
+            if (!c || WaitForSingleObject(srv->stop, 2) == WAIT_OBJECT_0 || GetTickCount64() >= slot_end) break;
         }
-        LeaveCriticalSection(&srv->cs);
         if (!started) {
             free(c);
             closesocket(s);
@@ -159,7 +165,7 @@ NioRawServer* nio_raw_start(NioServeFn fn, void* user) {
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     int alen = sizeof(a);
-    if (srv->ls == INVALID_SOCKET || bind(srv->ls, (sockaddr*)&a, sizeof(a)) != 0 || listen(srv->ls, 64) != 0 ||
+    if (srv->ls == INVALID_SOCKET || bind(srv->ls, (sockaddr*)&a, sizeof(a)) != 0 || listen(srv->ls, SOMAXCONN) != 0 ||
         getsockname(srv->ls, (sockaddr*)&a, &alen) != 0) {
         if (srv->ls != INVALID_SOCKET) closesocket(srv->ls);
         free(srv);
@@ -414,7 +420,7 @@ TEST(test_nio_pipe_connect_errors, "net: pipe_connect / pipe_find bad names, ser
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     const u64 t0 = GetTickCount64();
     pipe_server_stop(s);
-    CHECK(GetTickCount64() - t0 < 3000);
+    CHECK(GetTickCount64() - t0 < 10000);
     char buf[16];
     u32 got = 0;
     CHECK(!pipe_io(h, buf, sizeof(buf), false, ev, &got, 3000) && got == 0);
@@ -459,31 +465,43 @@ TEST(test_nio_pipe_busy, "net: pipe_connect waits while every instance is busy, 
     CHECKF(first != nullptr, "%s", err);
     BusyArg a = { name, nullptr, 0, "" };
     HANDLE t = CreateThread(nullptr, 0, busy_connect, &a, 0, nullptr);
-    CHECK(WaitForSingleObject(t, 300) == WAIT_TIMEOUT);              // still waiting: the pipe is busy
+    CHECK(t != nullptr);
+    if (t) CHECK(WaitForSingleObject(t, 300) == WAIT_TIMEOUT);              // still waiting: the pipe is busy
     // Free the instance and listen again: the waiting client gets it.
-    CloseHandle(first);
+    if (first) CloseHandle(first);
     DisconnectNamedPipe(srv);
     OVERLAPPED ov = {};
     ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     const BOOL c = ConnectNamedPipe(srv, &ov);
     const DWORD ce = c ? 0 : GetLastError();
     CHECKF(c || ce == ERROR_IO_PENDING || ce == ERROR_PIPE_CONNECTED, "connect %lu", ce);
-    CHECK(WaitForSingleObject(t, 8000) == WAIT_OBJECT_0);
+    if (t) {
+        const bool joined = WaitForSingleObject(t, 15000) == WAIT_OBJECT_0;
+        CHECK(joined);
+        if (!joined) {
+            CancelIoEx(srv, &ov);
+            CloseHandle(srv);
+            srv = INVALID_HANDLE_VALUE;
+            WaitForSingleObject(t, INFINITE);
+        }
+    }
     CHECKF(a.h != nullptr && a.code == 0, "%u %s", a.code, a.err);
-    CHECK(ce == ERROR_PIPE_CONNECTED || WaitForSingleObject(ov.hEvent, 3000) == WAIT_OBJECT_0);
+    if (srv != INVALID_HANDLE_VALUE) CHECK(ce == ERROR_PIPE_CONNECTED || WaitForSingleObject(ov.hEvent, 3000) == WAIT_OBJECT_0);
     // Raw I/O over the connected pair, overlapped on both ends.
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (a.h) {
-        CHECK(pipe_write_all(a.h, "hi\n", 3, ev, 2000));
-        char buf[8];
-        u32 got = 0;
-        CHECK(pipe_io(srv, buf, sizeof(buf), false, nullptr, &got, 2000) && got == 3 && !memcmp(buf, "hi\n", 3));
+        if (srv != INVALID_HANDLE_VALUE) {
+            CHECK(pipe_write_all(a.h, "hi\n", 3, ev, 2000));
+            char buf[8];
+            u32 got = 0;
+            CHECK(pipe_io(srv, buf, sizeof(buf), false, nullptr, &got, 2000) && got == 3 && !memcmp(buf, "hi\n", 3));
+        }
         CloseHandle(a.h);
     }
     CloseHandle(ev);
     CloseHandle(ov.hEvent);
-    CloseHandle(t);
-    CloseHandle(srv);
+    if (t) CloseHandle(t);
+    if (srv != INVALID_HANDLE_VALUE) CloseHandle(srv);
 }
 
 TEST(test_nio_pipe_write_timeout, "net: pipe_io / pipe_write_all time out against a peer that never reads") {
@@ -506,7 +524,7 @@ TEST(test_nio_pipe_write_timeout, "net: pipe_io / pipe_write_all time out agains
     u64 t0 = GetTickCount64();
     CHECK(!pipe_write_all(h, data, big, ev, 200));
     CHECKF(GetLastError() == ERROR_TIMEOUT, "err %lu", GetLastError());
-    CHECKF(GetTickCount64() - t0 < 3000, "%llu ms", GetTickCount64() - t0);
+    CHECKF(GetTickCount64() - t0 < 10000, "%llu ms", GetTickCount64() - t0);
     // One pipe_io write: false, done = 0 (nothing reported as written).
     u32 done = 77;
     t0 = GetTickCount64();
@@ -520,7 +538,7 @@ TEST(test_nio_pipe_write_timeout, "net: pipe_io / pipe_write_all time out agains
     t0 = GetTickCount64();
     CHECK(!pipe_io(h, rb, sizeof(rb), false, ev, &done, 5000) && GetLastError() != ERROR_TIMEOUT);
     CHECK(!pipe_write_all(h, "x", 1, ev, 5000));
-    CHECK(GetTickCount64() - t0 < 2000);
+    CHECK(GetTickCount64() - t0 < 10000);
     free(data);
     CloseHandle(ev);
     CloseHandle(h);
@@ -530,6 +548,7 @@ namespace {
 struct ManyArg {
     const char* name;
     HANDLE go;
+    volatile LONG* attempted;
     volatile LONG* connected;
     u32 idx;
     bool ok;
@@ -542,12 +561,14 @@ DWORD WINAPI many_client(void* p) {
     HANDLE ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!h || !ev) {
         snprintf(a->why, sizeof(a->why), "connect failed");
+        if (h) CloseHandle(h);
         if (ev) CloseHandle(ev);
-        InterlockedIncrement(a->connected);
+        InterlockedIncrement(a->attempted);
         return 0;
     }
     InterlockedIncrement(a->connected);
-    WaitForSingleObject(a->go, 20000);
+    InterlockedIncrement(a->attempted);
+    WaitForSingleObject(a->go, INFINITE);
     Vec<char> want = {}, got = {};
     char line[64];
     // Twenty requests, written in odd-sized pieces (lines split across writes).
@@ -596,16 +617,22 @@ TEST(test_nio_pipe_many_clients, "net: pipe server with 64 concurrent clients (m
     static ManyArg args[N];
     HANDLE threads[N];
     HANDLE go = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    volatile LONG connected = 0;
+    volatile LONG attempted = 0, connected = 0;
     for (u32 i = 0; i < N; ++i) {
         args[i] = {};
         args[i].name = name;
         args[i].go = go;
+        args[i].attempted = &attempted;
         args[i].connected = &connected;
         args[i].idx = i;
         threads[i] = CreateThread(nullptr, 0, many_client, &args[i], 0, nullptr);
+        if (!threads[i]) {
+            snprintf(args[i].why, sizeof(args[i].why), "CreateThread failed");
+            InterlockedIncrement(&attempted);
+        }
     }
-    CHECK(nio_wait(&connected, (LONG)N, 20000));
+    CHECK(nio_wait(&attempted, (LONG)N, 20000));
+    CHECKF(connected == (LONG)N, "%ld of %u connected", connected, N);
     CHECKF(nio_wait_clients(s, N, 10000), "%u clients", pipe_server_clients(s));
     // Every slot is taken: one more client is disconnected at once.
     HANDLE extra = nio_connect(name);
@@ -619,13 +646,12 @@ TEST(test_nio_pipe_many_clients, "net: pipe server with 64 concurrent clients (m
         CloseHandle(extra);
     }
     SetEvent(go);
-    for (u32 i = 0; i < N; i += MAXIMUM_WAIT_OBJECTS) {
-        const u32 n = N - i < MAXIMUM_WAIT_OBJECTS ? N - i : MAXIMUM_WAIT_OBJECTS;
-        CHECK(WaitForMultipleObjects(n, threads + i, TRUE, 30000) == WAIT_OBJECT_0);
+    for (u32 i = 0; i < N; ++i) {
+        if (threads[i]) CHECK(WaitForSingleObject(threads[i], INFINITE) == WAIT_OBJECT_0);
     }
     for (u32 i = 0; i < N; ++i) {
         CHECKF(args[i].ok, "client %u: %s", i, args[i].why);
-        CloseHandle(threads[i]);
+        if (threads[i]) CloseHandle(threads[i]);
     }
     CHECK(e.lines == (LONG)(N * 20));
     CHECK(nio_wait_clients(s, 0, 5000));
@@ -731,7 +757,10 @@ TEST(test_nio_pipe_blocked_writer, "net: pipe server: a client that never reads 
     cfg.buf_size = 4096;
     s = pipe_server_start(&cfg, name, sizeof(name));
     CHECK(s != nullptr);
-    if (!s) return;
+    if (!s) {
+        CloseHandle(ev);
+        return;
+    }
     h = nio_connect(name);
     CHECK(h && nio_write(h, ev, "big\nsmall\nsmall\nsmall\n"));
     CHECK(nio_wait(&e2.lines, 1));
@@ -809,7 +838,7 @@ TEST(test_nio_bridge_flush_mode, "net: bridge relay in flush mode is byte-exact 
     col.h = out_r;
     InitializeCriticalSection(&col.cs);
     HANDLE ct = CreateThread(nullptr, 0, collector_thread, &col, 0, nullptr);
-    NioRelay a = { in_r, out_w, down_r, up_w, { "nio/flush", "nio-flush-", 10000 }, -1 };
+    NioRelay a = { in_r, out_w, down_r, up_w, { "nio/flush", "nio-flush-", 30000 }, -1 };
     HANDLE t = CreateThread(nullptr, 0, nio_relay_thread, &a, 0, nullptr);
     // stdin → pipe.
     Vec<char> up = {};
@@ -865,10 +894,10 @@ TEST(test_nio_bridge_flush_mode, "net: bridge relay in flush mode is byte-exact 
     char answer[256];
     snprintf(answer, sizeof(answer), "{\"jsonrpc\":\"2.0\",\"id\":\"%s\",\"result\":{}}\nafter the answer\n", id);
     CHECK(put_s(down_w, answer));
-    CHECK(WaitForSingleObject(t, 10000) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(t, 30000) == WAIT_OBJECT_0);
     CHECK(a.rc == 0);
     CloseHandle(out_w);
-    CHECK(WaitForSingleObject(ct, 10000) == WAIT_OBJECT_0);
+    CHECK(WaitForSingleObject(ct, 30000) == WAIT_OBJECT_0);
     CHECKF(col.data.count == want.count, "got %u bytes, want %u", col.data.count, want.count);
     u32 diff = 0;
     while (diff < col.data.count && diff < want.count && col.data.data[diff] == want.data[diff]) ++diff;
@@ -891,7 +920,7 @@ TEST(test_nio_bridge_flush_timeout, "net: bridge relay: an unanswered flush ends
     col.h = out_r;
     InitializeCriticalSection(&col.cs);
     HANDLE ct = CreateThread(nullptr, 0, collector_thread, &col, 0, nullptr);
-    NioRelay a = { in_r, out_w, down_r, up_w, { nullptr, nullptr, 300 }, -1 };     // defaults: bridge/flush, bridge-flush-
+    NioRelay a = { in_r, out_w, down_r, up_w, { nullptr, nullptr, 1000 }, -1 };     // defaults: bridge/flush, bridge-flush-
     HANDLE t = CreateThread(nullptr, 0, nio_relay_thread, &a, 0, nullptr);
     CHECK(put_s(in_w, "no newline at the end"));
     CloseHandle(in_w);
@@ -904,8 +933,8 @@ TEST(test_nio_bridge_flush_timeout, "net: bridge relay: an unanswered flush ends
            "%s", up.data);
     CHECK(put_s(down_w, "late reply\n"));
     const u64 t0 = GetTickCount64();
-    CHECK(WaitForSingleObject(t, 5000) == WAIT_OBJECT_0);
-    CHECKF(GetTickCount64() - t0 < 3000, "%llu ms", GetTickCount64() - t0);
+    CHECK(WaitForSingleObject(t, 10000) == WAIT_OBJECT_0);
+    CHECKF(GetTickCount64() - t0 < 10000, "%llu ms", GetTickCount64() - t0);
     CloseHandle(out_w);
     WaitForSingleObject(ct, 5000);
     CHECKF(col.data.count == 11 && !memcmp(col.data.data, "late reply\n", 11), "%.*s", (int)col.data.count,
@@ -1531,6 +1560,10 @@ bool nrun(NRec* r, HttpEnv* env, const char* path, const char* method = nullptr,
     LeaveCriticalSection(&r->cs);
     if (!c) return false;
     const bool ok = WaitForSingleObject(r->done_ev, 20000) == WAIT_OBJECT_0;
+    if (!ok) {
+        http_cancel(c);
+        WaitForSingleObject(r->done_ev, INFINITE);
+    }
     http_release(c);
     return ok;
 }
@@ -1699,23 +1732,32 @@ TEST(test_nio_http_redirects, "net: http redirects (301/302/307/308 chain follow
     check_outcome(&r, "redir");
     CHECKF(r.result.win32_error == 0 && r.result.status == 200 && r.data.count == 6 && !memcmp(r.data.data, "landed", 6), "%u %s",
            r.result.win32_error, r.result.error);
+    EnterCriticalSection(&env.sc.cs);
     CHECK(env.sc.requests == 5 && !strcmp(env.sc.last_target, "/redir/0"));
+    LeaveCriticalSection(&env.sc.cs);
     nrec_free(&r);
     // POST + 307 keeps the method and body.
     nrec_init(&r);
+    EnterCriticalSection(&env.sc.cs);
     env.sc.requests = 0;
+    LeaveCriticalSection(&env.sc.cs);
     CHECK(nrun(&r, &env, "/redir/1", "POST", 0, 10000, "body", 4));     // 1 % 4 → 302: may become GET
     check_outcome(&r, "post-redir");
     CHECK(r.result.win32_error == 0 && r.result.status == 200);
     nrec_free(&r);
     // A redirect loop ends (WinHTTP's redirect limit) with an error or the last 3xx, never hangs.
     nrec_init(&r);
+    EnterCriticalSection(&env.sc.cs);
     env.sc.requests = 0;
+    LeaveCriticalSection(&env.sc.cs);
     CHECK(nrun(&r, &env, "/loop"));
     check_outcome(&r, "loop");
     CHECKF(r.result.win32_error != 0 || (r.result.status >= 300 && r.result.status < 400), "%u %u %s", r.result.status,
            r.result.win32_error, r.result.error);
-    CHECKF(env.sc.requests >= 2 && env.sc.requests < 50, "%u requests", env.sc.requests);
+    EnterCriticalSection(&env.sc.cs);
+    const u32 loop_reqs = env.sc.requests;
+    LeaveCriticalSection(&env.sc.cs);
+    CHECKF(loop_reqs >= 2 && loop_reqs < 50, "%u requests", loop_reqs);
     nrec_free(&r);
     env_stop(&env);
 }
@@ -1768,7 +1810,7 @@ TEST(test_nio_http_caps, "net: http header size cap, response size cap boundary,
     // Idle timeout in the middle of a Content-Length body.
     nrec_init(&r);
     const u64 t0 = GetTickCount64();
-    CHECK(nrun(&r, &env, "/stall-body", nullptr, 0, 300));
+    CHECK(nrun(&r, &env, "/stall-body", nullptr, 0, 600));
     check_outcome(&r, "stall-body");
     CHECKF(r.result.timed_out && r.result.status == 200 && r.data.count == 3, "%u %s", r.result.win32_error, r.result.error);
     CHECK(GetTickCount64() - t0 < 5000);

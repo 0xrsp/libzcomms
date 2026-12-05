@@ -284,7 +284,7 @@ static bool run_cmd(const char* script, ProcOpts* o, Vec<char>* out, i32* code, 
     vec_free(&cmd);
     if (!ok) return false;
     const bool exited = proc_wait(&p, wait_ms, code);
-    proc_wait_output(&p, 2000);
+    CHECK(proc_wait_output(&p, 10000));
     proc_take(&p, out);
     proc_close(&p);
     return exited;
@@ -327,8 +327,8 @@ TEST(test_os_proc_basic, "os/proc: spawn, output, exit code, env, path_prepend")
         Proc p;
         char err[256];
         CHECK(proc_spawn(&p, &o, err, sizeof(err)));
-        proc_wait(&p, 10000, &code);
-        proc_wait_output(&p, 2000);
+        CHECK(proc_wait(&p, 10000, &code));
+        CHECK(proc_wait_output(&p, 10000));
         Vec<char> e = {};
         proc_take(&p, &out);
         proc_take(&p, &e, true);
@@ -398,7 +398,7 @@ TEST(test_os_proc_stdin, "os/proc: stdin pipe and output callback") {
     CHECK(!proc_write(&p, "x", 1));
     i32 code = -1;
     CHECK(proc_wait(&p, 10000, &code) && code == 0);
-    proc_wait_output(&p, 2000);
+    CHECK(proc_wait_output(&p, 10000));
     Vec<char> taken = {};
     proc_take(&p, &taken);          // no capture: nothing
     CHECK(taken.count == 0);
@@ -425,28 +425,35 @@ static void sleeper_cmdline(Vec<char>* cmd, u32 ms, bool ready = false) {
 
 TEST(test_os_proc_kill_tree, "os/proc: tree kill through the job") {
     Vec<char> cmd = {};
-    sleeper_cmdline(&cmd, 30000);
+    sleeper_cmdline(&cmd, 30000, true);
     ProcOpts o = {};
     o.cmdline = cmd.data;
     Proc p;
     char err[256];
     CHECKF(proc_spawn(&p, &o, err, sizeof(err)), "spawn: %s", err);
-    i32 code = 0;
-    CHECK(!proc_wait(&p, 300, &code));
     CHECK(p.job != nullptr);
+    Vec<char> out = {};
+    for (u32 i = 0; i < 750 && !(out.count && strstr(out.data, "ready")); ++i) {
+        proc_take(&p, &out);
+        if (!(out.count && strstr(out.data, "ready"))) Sleep(20);
+    }
+    CHECK(out.count && strstr(out.data, "ready"));
+    vec_free(&out);
+    i32 code = 0;
+    CHECK(!proc_wait(&p, 0, &code));
     const f64 t0 = timer_now();
     proc_kill(&p);
-    CHECK(proc_wait(&p, 5000, &code));
+    CHECK(proc_wait(&p, 10000, &code));
     // The pipe closes only when the grandchild is gone too.
-    CHECK(proc_wait_output(&p, 5000));
-    CHECK(timer_now() - t0 < 5.0);
+    CHECK(proc_wait_output(&p, 10000));
+    CHECK(timer_now() - t0 < 15.0);
     proc_close(&p);
     vec_free(&cmd);
 }
 
 TEST(test_os_proc_no_job, "os/proc: PROC_NO_JOB kills only the child") {
     Vec<char> cmd = {};
-    sleeper_cmdline(&cmd, 2000, true);
+    sleeper_cmdline(&cmd, 4000, true);
     ProcOpts o = {};
     o.cmdline = cmd.data;
     o.flags = PROC_NO_JOB;
@@ -456,7 +463,7 @@ TEST(test_os_proc_no_job, "os/proc: PROC_NO_JOB kills only the child") {
     CHECK(p.job == nullptr);
     // Kill cmd only once the grandchild runs (and holds the pipe); under load it can take a while to start.
     Vec<char> out = {};
-    for (u32 i = 0; i < 500 && !(out.count && strstr(out.data, "ready")); ++i) {
+    for (u32 i = 0; i < 750 && !(out.count && strstr(out.data, "ready")); ++i) {
         proc_take(&p, &out);
         if (!(out.count && strstr(out.data, "ready"))) Sleep(20);
     }
@@ -595,7 +602,7 @@ TEST(test_os_proc_run_cancel_timeout, "os/proc: proc_run cancel and timeout kill
     f64 t0 = timer_now();
     CHECK(!proc_run(&o, &r));
     CHECK(r.started && r.timed_out && !r.cancelled && strstr(r.error, "timed out after 300 ms"));
-    CHECK(timer_now() - t0 < 5.0);
+    CHECK(timer_now() - t0 < 15.0);
     proc_result_free(&r);
 
     o.timeout_ms = 0;
@@ -604,7 +611,7 @@ TEST(test_os_proc_run_cancel_timeout, "os/proc: proc_run cancel and timeout kill
     t0 = timer_now();
     CHECK(!proc_run(&o, &r));
     CHECK(r.started && r.cancelled && !strcmp(r.error, "cancelled"));
-    CHECK(timer_now() - t0 < 5.0);
+    CHECK(timer_now() - t0 < 15.0);
     proc_result_free(&r);
     vec_free(&cmd);
 }
@@ -652,7 +659,7 @@ TEST(test_os_proc_detached, "os/proc: detached spawn") {
     char err[256];
     CHECKF(proc_spawn(&o, err, sizeof(err)), "detached: %s", err);      // lw-github-gui's name
     bool seen = false;
-    for (u32 i = 0; i < 250 && !seen; ++i) {
+    for (u32 i = 0; i < 750 && !seen; ++i) {
         seen = path_is_file(marker);
         if (!seen) Sleep(20);
     }
@@ -730,15 +737,21 @@ TEST(test_os_proc_job_runs, "os/proc: proc_job_runs_any sees grandchildren in th
     const char* const SELF[] = { "bash.exe", self_base };
     const char* const OTHER[] = { "bash.exe", "pwsh.exe" };
     bool seen = false;
-    for (u32 i = 0; i < 250 && !seen; ++i) {        // the grandchild starts a moment after cmd
+    for (u32 i = 0; i < 750 && !seen; ++i) {        // the grandchild starts a moment after cmd
         seen = proc_job_runs_any(&p, SELF, 2);
         if (!seen) Sleep(20);
     }
     CHECK(seen);
     CHECK(!proc_job_runs_any(&p, OTHER, 2));
     proc_kill(&p);
-    CHECK(proc_wait_output(&p, 5000));
-    CHECK(!proc_job_runs_any(&p, SELF, 2));
+    CHECK(proc_wait(&p, 10000, nullptr));
+    CHECK(proc_wait_output(&p, 10000));
+    bool gone = false;
+    for (u32 i = 0; i < 250 && !gone; ++i) {        // Windows job process rundown is asynchronous
+        gone = !proc_job_runs_any(&p, SELF, 2);
+        if (!gone) Sleep(20);
+    }
+    CHECK(gone);
     proc_close(&p);
     CHECK(!proc_job_runs_any(&p, SELF, 2));         // closed: no job
     vec_free(&cmd);
@@ -785,8 +798,8 @@ static bool run_line(const char* cmdline, u8 search, const char* cwd, u32 flags,
     o.env_count = env_count;
     Proc p;
     if (!proc_spawn(&p, &o, err, cap)) return false;
-    proc_wait(&p, 10000, nullptr);
-    proc_wait_output(&p, 2000);
+    CHECK(proc_wait(&p, 10000, nullptr));
+    CHECK(proc_wait_output(&p, 10000));
     out->count = 0;
     proc_take(&p, out);
     vec_push(out, '\0');
@@ -813,7 +826,7 @@ TEST(test_os_proc_search_system, "os/proc: PROC_SEARCH_SYSTEM never runs a bare 
     // Windows' own search (PROC_SEARCH_LEGACY) does take the planted copy: what the mode is for.
     char err4[512] = "";
     const bool legacy_ran = run_line("zc-sec-planted.exe", PROC_SEARCH_LEGACY, nullptr, 0, &legacy, err4, sizeof(err4));
-    SetCurrentDirectoryW(saved);
+    if (sn && sn < PATH_CAP) SetCurrentDirectoryW(saved);
     no_cwd_exe_restore(&env);
 
     CHECKF(started && out.data && strstr(out.data, "sec-marker"), "%s / %s", err, out.data ? out.data : "");

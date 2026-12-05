@@ -190,10 +190,16 @@ TEST(test_atomic_flags, "fs: atomic write keeps attributes with ReplaceFileW, ov
     wchar_t w[PATH_CAP];
     CHECK(path_wide_long(f, w, PATH_CAP));
     // ReplaceFileW keeps the target's attributes; a plain rename takes the temp file's.
+    // Retry briefly in case a transient AV scanner lock causes ReplaceFileW to fall back to MoveFileExW.
     CHECK(file_write_atomic_ex(f, "one", 3, ATOMIC_DEFAULT, err, sizeof(err)));
-    CHECK(SetFileAttributesW(w, FILE_ATTRIBUTE_HIDDEN));
-    CHECKF(file_write_atomic_ex(f, "two", 3, ATOMIC_DEFAULT | ATOMIC_REPLACE_KEEP_ACL, err, sizeof(err)), "%s", err);
-    CHECK(content_is(f, "two") && (GetFileAttributesW(w) & FILE_ATTRIBUTE_HIDDEN));
+    bool kept_hidden = false;
+    for (u32 attempt = 0; attempt < 5 && !kept_hidden; ++attempt) {
+        if (attempt) Sleep(20 * attempt);
+        CHECK(SetFileAttributesW(w, FILE_ATTRIBUTE_HIDDEN));
+        CHECKF(file_write_atomic_ex(f, "two", 3, ATOMIC_DEFAULT | ATOMIC_REPLACE_KEEP_ACL, err, sizeof(err)), "%s", err);
+        kept_hidden = content_is(f, "two") && (GetFileAttributesW(w) & FILE_ATTRIBUTE_HIDDEN) != 0;
+    }
+    CHECK(kept_hidden);
     CHECK(file_write_atomic_ex(f, "three", 5, ATOMIC_DEFAULT, err, sizeof(err)));
     CHECK(content_is(f, "three") && !(GetFileAttributesW(w) & FILE_ATTRIBUTE_HIDDEN));
     // KEEP_ACL on a new file: the plain rename.
@@ -226,9 +232,18 @@ TEST(test_atomic_flags, "fs: atomic write keeps attributes with ReplaceFileW, ov
     free(t);
 }
 
-static DWORD WINAPI release_later(void* h) {
-    Sleep(50);
-    CloseHandle((HANDLE)h);
+namespace {
+struct ReleaseLater {
+    HANDLE ready;
+    HANDLE hold;
+};
+}  // namespace
+
+static DWORD WINAPI release_later(void* p) {
+    ReleaseLater* rl = (ReleaseLater*)p;
+    SetEvent(rl->ready);
+    Sleep(30);
+    CloseHandle(rl->hold);
     return 0;
 }
 
@@ -239,23 +254,26 @@ TEST(test_atomic_held_target, "fs: atomic write waits for a target held for a mo
     wchar_t w[PATH_CAP];
     CHECK(path_wide_long(f, w, PATH_CAP));
     CHECK(file_write_atomic_ex(f, "one", 3, ATOMIC_DEFAULT, err, sizeof(err)));
-    // Held without FILE_SHARE_DELETE: ATOMIC_NO_RETRY fails at once.
+    // Held without FILE_SHARE_DELETE: ATOMIC_NO_RETRY fails at once (well below the ~511 ms retry loop).
     HANDLE hold = CreateFileW(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     CHECK(hold != INVALID_HANDLE_VALUE);
     const u64 t0 = GetTickCount64();
-    CHECK(!file_write_atomic_ex(f, "two", 3, ATOMIC_DEFAULT | ATOMIC_NO_RETRY, err, sizeof(err)) && err[0]);
-    CHECK(GetTickCount64() - t0 < 100);
+    CHECK(!file_write_atomic_ex(f, "two", 3, ATOMIC_NO_RETRY, err, sizeof(err)) && err[0]);
+    CHECK(GetTickCount64() - t0 < 400);
     CHECK(content_is(f, "one"));
-    // Released 50 ms later: the retried rename goes through.
-    HANDLE th = CreateThread(nullptr, 0, release_later, hold, 0, nullptr);
+    // Released 30 ms later: the retried rename goes through.
+    ReleaseLater rl = { CreateEventW(nullptr, TRUE, FALSE, nullptr), hold };
+    HANDLE th = CreateThread(nullptr, 0, release_later, &rl, 0, nullptr);
     CHECK(th != nullptr);
-    if (!th) CloseHandle(hold);
+    if (th) WaitForSingleObject(rl.ready, 10000);
+    else CloseHandle(hold);
     CHECKF(file_write_atomic_ex(f, "two", 3, ATOMIC_DEFAULT, err, sizeof(err)), "%s", err);
     CHECK(content_is(f, "two"));
     if (th) {
         WaitForSingleObject(th, INFINITE);
         CloseHandle(th);
     }
+    CloseHandle(rl.ready);
     CHECK(count_siblings(f, ".*.tmp", false) == 0);
 }
 

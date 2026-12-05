@@ -194,9 +194,16 @@ struct FuzzWatchdog {
         TerminateProcess(GetCurrentProcess(), 3);
     }
     explicit FuzzWatchdog(u32 seconds) {
-        const u64 ms = (u64)seconds * 1000 * fuzz_env_u64("ZC_FUZZ_ITERS", 1);
-        CreateTimerQueueTimer(&timer, nullptr, fire, (void*)test_current(), ms > 0xFFFFFFF0ull ? 0xFFFFFFF0u : (DWORD)ms,
-                              0, WT_EXECUTEONLYONCE);
+        u64 mult = fuzz_env_u64("ZC_FUZZ_ITERS", 1);
+        if (mult == 0) mult = 1;
+#if defined(_DEBUG) || !defined(NDEBUG)
+        const u64 base_ms = (u64)seconds * 4000;
+#else
+        const u64 base_ms = (u64)seconds * 1000;
+#endif
+        const u64 max_ms = 0xFFFFFFF0ull;
+        const u64 ms = (base_ms && mult > max_ms / base_ms) ? max_ms : base_ms * mult;
+        CreateTimerQueueTimer(&timer, nullptr, fire, (void*)test_current(), (DWORD)ms, 0, WT_EXECUTEONLYONCE);
     }
     ~FuzzWatchdog() {
         if (timer) DeleteTimerQueueTimer(nullptr, timer, INVALID_HANDLE_VALUE);

@@ -743,7 +743,8 @@ TEST(test_fuzz_jsonrpc_stream, "fuzz: jsonrpc newline stream: any chunking == on
             if (fuzz_chance(&r, 2)) ml = fuzz_mutate(&r, msg, ml, sizeof(msg), FZ_RPC_DICT, ARRAY_COUNT(FZ_RPC_DICT), 3);
             if (fuzz_chance(&r, 4)) buf_append(&stream, " \t", 2);
             buf_append(&stream, (const char*)msg, ml);
-            buf_append(&stream, fuzz_chance(&r, 2) ? "\r\n" : "\n", fuzz_chance(&r, 2) ? 2 : 1);
+            const bool crlf = fuzz_chance(&r, 2);
+            buf_append(&stream, crlf ? "\r\n" : "\n", crlf ? 2 : 1);
             if (fuzz_chance(&r, 4)) buf_append(&stream, "\n  \n", 4);
         }
         if (fuzz_chance(&r, 3)) buf_append(&stream, "{\"method\":\"unterminated\"}", 25);    // never delivered

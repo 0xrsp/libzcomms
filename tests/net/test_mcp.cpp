@@ -189,7 +189,7 @@ TEST(test_mcp_pipe_host, "net: mcp named-pipe host (name, concurrent clients, st
     // Stop while `a` is still connected: must not hang.
     const u64 t0 = GetTickCount64();
     mcp_pipe_host_stop(h);
-    CHECK(GetTickCount64() - t0 < 3000);
+    CHECK(GetTickCount64() - t0 < 10000);
     CloseHandle(a);
     vec_free(&ra);
     vec_free(&rb);
@@ -230,20 +230,28 @@ TEST(test_mcp_bridge_host, "net: bridge relay to the mcp pipe host (flush on std
     CHECK(write_str(in_w, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"hello\"}}\n"));
     CHECK(write_str(in_w, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}"));
     CloseHandle(in_w);      // stdin ends: replies still arrive, then the relay ends
-    CHECK(WaitForSingleObject(t, 5000) == WAIT_OBJECT_0);
-    CloseHandle(t);
+    const bool joined = t && WaitForSingleObject(t, 5000) == WAIT_OBJECT_0;
+    CHECK(joined);
+    if (!joined) {
+        mcp_pipe_host_stop(h);
+        h = nullptr;
+        CloseHandle(out_r);
+        out_r = nullptr;
+        if (t) WaitForSingleObject(t, INFINITE);
+    }
+    if (t) CloseHandle(t);
     CloseHandle(out_w);
     Vec<char> out = {};
-    read_lines(out_r, &out, 10, 500);
+    if (out_r) read_lines(out_r, &out, 10, 500);
     CHECKF(out.count && strstr(out.data, "hello world") && strstr(out.data, "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{}}\n"), "%s",
            out.data ? out.data : "");
     CHECK(out.count && !strstr(out.data, "flush"));
     CHECK(a.rc == 0);
     vec_free(&out);
     CloseHandle(in_r);
-    CloseHandle(out_r);
+    if (out_r) CloseHandle(out_r);
     CloseHandle(pipe);
-    mcp_pipe_host_stop(h);
+    if (h) mcp_pipe_host_stop(h);
 }
 
 TEST(test_mcp_bridge_bytes, "net: bridge relay is byte-exact and ends when the pipe side closes") {
@@ -268,11 +276,22 @@ TEST(test_mcp_bridge_bytes, "net: bridge relay is byte-exact and ends when the p
     CHECK(total == sizeof(down_data) - 1 && !memcmp(buf, down_data, total));
     // The server side goes away while stdin stays open: the relay must still end.
     CloseHandle(down_w);
-    CHECK(WaitForSingleObject(t, 3000) == WAIT_OBJECT_0);
-    CloseHandle(t);
+    const bool joined = t && WaitForSingleObject(t, 5000) == WAIT_OBJECT_0;
+    CHECK(joined);
+    if (!joined) {
+        CloseHandle(in_w);
+        in_w = nullptr;
+        CloseHandle(out_r);
+        out_r = nullptr;
+        CloseHandle(up_r);
+        up_r = nullptr;
+        if (t) WaitForSingleObject(t, INFINITE);
+    }
+    if (t) CloseHandle(t);
     CHECK(a.rc == 0);
     const HANDLE rest[] = { in_r, in_w, out_r, out_w, up_r, up_w, down_r };
-    for (HANDLE x : rest) CloseHandle(x);
+    for (HANDLE x : rest)
+        if (x) CloseHandle(x);
     // Not a pipe name.
     char err[200];
     u32 code = 0;

@@ -10,6 +10,7 @@
 #include "zc/strpool.h"
 #include "zc/timer.h"
 #include "zc/vec.h"
+#include <windows.h>
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -152,6 +153,14 @@ TEST(test_str_utf, "core: str UTF-8 / UTF-16 truncating and exact") {
     CHECK(path_is_network("\\\\srv\\share") && !path_is_network("relative"));
 }
 
+static FILE* wfopen_retry(const wchar_t* path, const wchar_t* mode) {
+    for (u32 i = 0; i < 50; ++i) {
+        if (FILE* fp = _wfopen(path, mode)) return fp;
+        Sleep(10);
+    }
+    return _wfopen(path, mode);
+}
+
 TEST(test_file_map, "core: file_map / timer") {
     wchar_t path[260];
     test_temp_path(L"map.bin", path, 260);
@@ -160,12 +169,13 @@ TEST(test_file_map, "core: file_map / timer") {
     CHECK(utf8_from_wide(path8, sizeof(path8), path) > 0);
     MappedFile f;
     CHECK(!file_map(&f, path));                  // missing
-    FILE* fp = _wfopen(path, L"wb");
+    FILE* fp = wfopen_retry(path, L"wb");
     CHECK(fp != nullptr);
     if (fp) { fwrite("", 1, 0, fp); fclose(fp); }
     CHECK(file_map(&f, path) && f.size == 0);     // empty files map with no view
     file_unmap(&f);
-    fp = _wfopen(path, L"wb");
+    fp = wfopen_retry(path, L"wb");
+    CHECK(fp != nullptr);
     if (fp) { fwrite("hello", 1, 5, fp); fclose(fp); }
     CHECK(file_map(&f, path) && f.size == 5 && !memcmp(f.data, "hello", 5));
     file_unmap(&f);

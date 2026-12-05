@@ -169,6 +169,7 @@ void count_dispatch(void*, const PipeServer*, PipeJobFn fn, void* job) {
 }  // namespace
 
 TEST(test_mcp_pipe_peregrine, "net: mcp pipe host + bridge, peregrine settings") {
+    InterlockedExchange(&s_dispatched, 0);
     PipeServerConfig cfg = {};
     cfg.prefix = "zc-test-pg-mcp-";
     cfg.flags = PIPE_SERVER_PID_NAME | PIPE_SERVER_RUN_LAST_LINE;
