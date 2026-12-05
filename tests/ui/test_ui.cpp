@@ -1,7 +1,6 @@
 // zc_ui tests: the pieces that need no visible window (colour maths, chords, placement maths, fonts, wake
 // deadlines, box glyph coverage, dialog bookkeeping) plus a hidden-window D3D11 + PNG capture check.
 #include "zc/test.h"
-#include "zc/box_glyphs.h"
 #include "zc/capture.h"
 #include "zc/chord.h"
 #include "zc/colors.h"
@@ -248,43 +247,6 @@ TEST(test_wake, "ui: wake deadlines") {
     CHECK(wake_due(timer_now()));
     wake_clear_due(timer_now());
     CHECK(wake_deadline() == 0.0);
-}
-
-// ---- box glyphs ----------------------------------------------------------------------------------------
-
-TEST(test_box_glyphs, "ui: box glyph coverage") {
-    ImDrawListSharedData shared;
-    shared.SetCircleTessellationMaxError(0.3f);
-    ImDrawList dl(&shared);
-    dl._SetPixelDensity(1.0f);
-    u32 drawn = 0;
-    for (u32 cp = 0x2400; cp < 0x2700; ++cp) {
-        dl._ResetForNewFrame();
-        dl.PushClipRect(ImVec2(-1000, -1000), ImVec2(1000, 1000));
-        const bool covered = (cp >= 0x2500 && cp <= 0x259F);
-        const bool r = box_glyph_draw(&dl, cp, 10.0f, 20.0f, 9.0f, 18.0f, IM_COL32_WHITE);
-        CHECKF(r == covered, "U+%04X: %d", cp, (int)r);
-        if (r) {
-            ++drawn;
-            // Everything stays inside its cell (diagonals: half a line width over).
-            bool inside = true;
-            for (const ImDrawVert& v : dl.VtxBuffer)
-                if (v.pos.x < 10.0f - 2.0f || v.pos.x > 19.0f + 2.0f || v.pos.y < 20.0f - 2.0f || v.pos.y > 38.0f + 2.0f) inside = false;
-            CHECKF(dl.VtxBuffer.Size > 0, "U+%04X drew nothing", cp);
-            CHECKF(inside, "U+%04X outside its cell", cp);
-        }
-    }
-    CHECK(drawn == 0xA0);
-    for (u32 cp = 0xE0B0; cp <= 0xE0B3; ++cp) {
-        dl._ResetForNewFrame();
-        dl.PushClipRect(ImVec2(-1000, -1000), ImVec2(1000, 1000));
-        CHECK(box_glyph_draw(&dl, cp, 0, 0, 9, 18, IM_COL32_WHITE) && dl.VtxBuffer.Size > 0);
-    }
-    dl._ResetForNewFrame();
-    CHECK(!box_glyph_draw(&dl, 0xE0B4, 0, 0, 9, 18, IM_COL32_WHITE));
-    CHECK(!box_glyph_draw(&dl, 'A', 0, 0, 9, 18, IM_COL32_WHITE));
-    CHECK(!box_glyph_draw(&dl, 0x2500, 0, 0, 1, 18, IM_COL32_WHITE));     // cell too small: the font draws it
-    dl._ClearFreeMemory();
 }
 
 // ---- dialogs / win_style -------------------------------------------------------------------------------

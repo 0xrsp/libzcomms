@@ -42,7 +42,7 @@ struct TestAutoReg {
     static void fn_name()
 
 // Early hook: runs before any test with the raw command line. Returns -1 to continue, otherwise the exit code (a
-// test exe doubling as a helper child, e.g. `--pty-broker`, answers here and never runs tests).
+// test exe doubling as a helper child, e.g. `--broker`, answers here and never runs tests).
 typedef int (*TestEarlyFn)(int argc, wchar_t** argv);
 struct TestEarlyReg {
     TestEarlyFn fn;

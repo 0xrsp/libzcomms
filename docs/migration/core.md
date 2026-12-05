@@ -77,7 +77,7 @@ Two behaviours existed under the same names:
 - Same `TEST` / `CHECK` / `CHECKF` / `TestReg` as all four apps. `g_checks` / `g_failures` are `std::atomic<u32>`
   (LW) and `check_failed` has `PRINTF_FMT` (LW). Runner: `[filter...] [-v] [-l] [-k]`, case-insensitive
   substring filters (ADE/SWT style), temp folder `%TEMP%\<test_set_name>-<pid>` removed on success (ADE).
-  `TEST_EARLY(fn)` routes helper-child flags (e.g. `--pty-broker`) before tests run.
+  `TEST_EARLY(fn)` routes helper-child flags (e.g. `--broker`) before tests run.
 - App-specific helpers stay in the apps (`test_cred_prefix`, `test_data_path`, LW git fixtures, peregrine fuzz /
   PDB helpers); LW's per-test child-process parallel runner (`-j`) and peregrine's `s_tests[]` table are not in the
   library runner — those apps can keep their own `main` and use only the header + registry.

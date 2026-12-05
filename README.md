@@ -16,10 +16,8 @@ reviewed, tested library. It is meant to be pulled into an app as a git submodul
 | `zc_text` | `text` (UTF-8 decode / clean) `base64` `fnv` `ini` — pure, no `<windows.h>` |
 | `zc_fs` | `fileio` (read all, atomic write, mkdir -p, long paths) `pathsafe` `appdirs` (exe dir, known folders, portable ini) `filetrust` |
 | `zc_os` | `proc` (child processes, capture, jobs, safe exe search) `shellopen` `crypto` (BCrypt hash / HMAC / AES) `jobs` (thread pool) `crash` (crash reporter + minidump) `harden` (process mitigations) |
-| `zc_term` | `term` `term_input` — VT terminal emulator, pure |
-| `zc_pty` | `pty` (ConPTY, elevated broker) `pty_proto` `shell` (shell detection / profiles / launch) |
 | `zc_net` | `pipe` (current-user named pipes, bridge) `lines` `jsonrpc` `mcp_server` `mcp_result` `log_ring` `http` (WinHTTP, streaming) `sse` `url` |
-| `zc_ui` | `app` (optional all-in-one shell) `gfx` `win_style` `placement` `wake` `capture` `clipboard` `dialogs` `fonts` `colors` `chord` `box_glyphs` |
+| `zc_ui` | `app` (optional all-in-one shell) `gfx` `win_style` `placement` `wake` `capture` `clipboard` `dialogs` `fonts` `colors` `chord` |
 | `zc_test` (+ `zc_test_main`) | `test` — `TEST` / `CHECK` harness and runner |
 
 `zcomms` links every non-UI area.
@@ -75,7 +73,7 @@ and never start an elevated process.
 
 ## Migrating an app
 
-Names match what the apps already use (`arena_init`, `Vec`, `json_parse`, `term_feed`, `proc_run`, ...), so a
+Names match what the apps already use (`arena_init`, `Vec`, `json_parse`, `proc_run`, ...), so a
 migration is: delete the app's copy, include `zc/x.h` instead of `core/x.h`, apply the listed settings. Every
 behaviour difference between the apps' copies is either an option (the default is the newest, most hardened
 version) or listed explicitly: [docs/MIGRATION.md](docs/MIGRATION.md), with one doc per area in
