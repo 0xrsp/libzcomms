@@ -2,9 +2,8 @@
 
 Shared C-style C++ library for the Win32 / Dear ImGui apps (`K:\source\peregrine-decomp`, `K:\source\multi-acc-ade`,
 `K:\source\lw-github-gui`, `K:\source\sane-win-term`) and future ones. Public on GitHub; apps add it as a git
-submodule, `import` its `simpbuild` manifests (`libzcomms.sb` for non-GUI, `libzcomms_ui.sb` for GUI with host's
-`imgui` defined first, or also `libzcomms_imgui.sb` for vendored ImGui; `set zc_cfg` empty to disable `/guard:cf`),
-and `use` the static libraries. Only general code lives here: nothing that knows about one app. Per-app migration
+submodule, `require libzcomms third_party/libzcomms` in their `simpbuild.sb` (the package: `libzcomms.sb`; zc_ui
+uses the app's own `imgui`; `set zc_cfg` empty to disable `/guard:cf`) and `use` the static libraries. Only general code lives here: nothing that knows about one app. Per-app migration
 notes: [docs/MIGRATION.md](docs/MIGRATION.md) and `docs/migration/<area>.md`.
 
 ## Git
@@ -64,8 +63,9 @@ notes: [docs/MIGRATION.md](docs/MIGRATION.md) and `docs/migration/<area>.md`.
 ## Build
 
 - `simpbuild` + `clang-cl` + `lld-link` (no vcvars): `simpbuild build -c release` (or `simpbuild build` for debug).
-  Static CRT (`/MT` / `/MTd`), like every consumer. Keep both debug and release builds warning-free. `CMakeLists.txt`
-  is kept only for `simpbuildcpp`'s bootstrap CMake build.
+  Static CRT (`/MT` / `/MTd`), like every consumer. Keep both debug and release builds warning-free. `libzcomms.sb`
+  = the package (libraries only, what apps build), `simpbuild.sb` = standalone build (tests, example, vendored imgui).
+  simpbuildcpp's own CMake build compiles the areas it needs from the sources directly (no CMakeLists.txt here).
 - Tests: `build\sb-release\zcomms-tests.exe [filter...] [-v] [-l] [-k]` (or `build\sb-debug\zcomms-tests.exe`, or one
   area: `zc-<area>-tests.exe`), plus `build\sb-release\zc-example-hello.exe`. Must pass before committing. Tests write
   only under their temp folder and start only non-elevated processes.

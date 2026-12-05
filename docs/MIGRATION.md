@@ -5,15 +5,17 @@ delete-and-include change that keeps the app's behaviour (the area docs list the
 
 ## Hooking the submodule up (once per app)
 
-```cmake
-# CMakeLists.txt, after the app's own `imgui` target (the library then uses it instead of its vendored copy)
-add_subdirectory(third_party/libzcomms EXCLUDE_FROM_ALL)
-target_link_libraries(<app>_core PUBLIC zcomms)   # or only the areas it uses: zc_core zc_net ...
-target_link_libraries(<app-gui> PRIVATE zc_ui)    # optional
+```
+# simpbuild.sb (zc_ui builds against the app's own `imgui` target)
+require libzcomms third_party/libzcomms
+lib <app>_core
+    public use zcomms           # or only the areas it uses: zc_core zc_net ...
+exe <app-gui> windows
+    use zc_ui                   # optional
 ```
 
 The static CRT, C++20, `/EHs-c- /GR-` and x86-64-v2 match all four apps. The library compiles with `/guard:cf`
-(`ZCOMMS_CFG`), so sane-win-term's CFG-hardened binary keeps full coverage.
+(`zc_cfg`), so sane-win-term's CFG-hardened binary keeps full coverage.
 
 ## Per app
 

@@ -1,53 +1,59 @@
-# Standalone build of libzcomms tests and example app.
+# libzcomms, standalone build: every area, the tests and the example app.
+#   simpbuild build -c release            (outputs in build\sb-release\)
+#   simpbuild build                       (debug, outputs in build\sb-debug\)
+# Hosts don't use this file: they `require libzcomms third_party/libzcomms` (libzcomms.sb).
 project libzcomms
 cstd 11
 cxxstd 20
 
-import libzcomms_imgui.sb
-import libzcomms_ui.sb
+# The library itself (imported, not required: its targets are part of the default build here).
+import libzcomms.sb
+
+# Dear ImGui 1.93.1-docking (vendored, third_party/README.md) for zc_ui: hosts bring their own `imgui`.
+lib imgui
+    src third_party/imgui/imgui.cpp third_party/imgui/imgui_draw.cpp third_party/imgui/imgui_tables.cpp
+        third_party/imgui/imgui_widgets.cpp
+        third_party/imgui/backends/imgui_impl_win32.cpp third_party/imgui/backends/imgui_impl_dx11.cpp
+    public sysinclude third_party/imgui third_party/imgui/backends
+    public defines IMGUI_DISABLE_OBSOLETE_FUNCTIONS IMGUI_DISABLE_DEMO_WINDOWS IMGUI_USE_WCHAR32
+    cflags /W0
+    use zc_flags
+
+# One test exe per area (zc-<area>-tests: tests/<area>/*.cpp) plus zcomms-tests with all of them.
+flags zc_test_exe
+    include tests
+    use zc_test_main zc_flags zc_warnings
+    ldflags $(zc_cfg)
 
 exe zc-core-tests
     src tests/core/*.cpp
-    include tests
-    use zc_core zc_test_main zc_flags zc_warnings
-    ldflags $(zc_cfg)
+    use zc_core zc_test_exe
 
 exe zc-text-tests
     src tests/text/*.cpp
-    include tests
-    use zc_text zc_test_main zc_flags zc_warnings
-    ldflags $(zc_cfg)
+    use zc_text zc_test_exe
 
 exe zc-fs-tests
     src tests/fs/*.cpp
-    include tests
-    use zc_fs zc_test_main zc_flags zc_warnings
-    ldflags $(zc_cfg)
+    use zc_fs zc_test_exe
 
 exe zc-os-tests
     src tests/os/*.cpp
-    include tests
-    use zc_os zc_test_main zc_flags zc_warnings
-    ldflags $(zc_cfg)
+    use zc_os zc_test_exe
 
 exe zc-net-tests
     src tests/net/*.cpp
-    include tests
-    use zc_net zc_test_main zc_flags zc_warnings
-    ldflags $(zc_cfg)
+    use zc_net zc_test_exe
 
 exe zc-ui-tests
     src tests/ui/*.cpp
-    include tests
-    use zc_ui zc_test_main zc_flags zc_warnings
-    ldflags $(zc_cfg)
+    use zc_ui zc_test_exe
 
 exe zcomms-tests
     src tests/core/*.cpp tests/text/*.cpp tests/fs/*.cpp tests/os/*.cpp tests/net/*.cpp tests/ui/*.cpp
-    include tests
-    use zcomms zc_ui zc_test_main zc_flags zc_warnings
-    ldflags $(zc_cfg)
+    use zcomms zc_ui zc_test_exe
 
+# Example / smoke app for zc_ui.
 exe zc-example-hello windows
     src examples/hello.cpp
     use zc_ui zc_flags zc_warnings

@@ -30,27 +30,33 @@ Add as a git submodule:
 git submodule add https://github.com/0xrsp/libzcomms third_party/libzcomms
 ```
 
-Import the reusable `simpbuild` manifests from your `simpbuild.sb` (all library targets are marked `manual`, so only
-the areas you `use` are built):
+Require the package from your `simpbuild.sb` ([simpbuild](https://github.com/0xrsp/simpbuildcpp) 0.2.0 or later)
+and `use` the areas you need. Only targets something uses are built, so a non-GUI app doesn't need `imgui`:
 
 ```
-# Non-GUI consumer:
-import third_party/libzcomms/libzcomms.sb
+require libzcomms third_party/libzcomms
 
 exe app
     src src/*.cpp
-    use zcomms
+    use zcomms                  # or single areas: zc_core zc_net ...
 ```
 
+A GUI app defines its own `imgui` target (the same Dear ImGui as [third_party/imgui](third_party/README.md)) and uses
+`zc_ui`:
+
 ```
-# GUI consumer with its own `imgui` target (define `imgui` first, or also import
-# third_party/libzcomms/libzcomms_imgui.sb to use the vendored Dear ImGui 1.93.1-docking):
-import third_party/libzcomms/libzcomms_ui.sb
+lib imgui
+    ...
+require libzcomms third_party/libzcomms
 
 exe gui windows
     src src/*.cpp
     use zcomms zc_ui
 ```
+
+When libzcomms is also a submodule of another library you use (e.g. libextupdate), the `require` in your manifest
+decides which copy is built: the library's nested `require` of libzcomms then refers to yours, so there's one copy of
+every target.
 
 ### Build requirements and options
 
@@ -58,11 +64,10 @@ Targets Windows x64 (`clang-cl` + `lld-link`, C++20, static CRT `/MT` / `/MTd`, 
 
 | Variable | Default | Description |
 |---|---|---|
-| `zc_cfg` | `/guard:cf` | Control Flow Guard flag; write `set zc_cfg` empty after importing to disable |
-| `zc_imgui_wchar32` | `IMGUI_USE_WCHAR32` | Define on vendored `imgui` (`libzcomms_imgui.sb`); write `set zc_imgui_wchar32` empty to disable |
+| `zc_cfg` | `/guard:cf` | Control Flow Guard flag of every libzcomms compile; `set zc_cfg` (empty) in your manifest turns it off |
 
-`CMakeLists.txt` is kept only for `simpbuildcpp`'s bootstrap CMake build; `libzcomms` itself builds and is consumed
-via `simpbuild`.
+[libzcomms.sb](libzcomms.sb) is the package (libraries only); [simpbuild.sb](simpbuild.sb) is the standalone build
+(tests, example app, vendored Dear ImGui).
 
 ### Minimal GUI app
 

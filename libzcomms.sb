@@ -1,10 +1,14 @@
-# Reusable core (non-UI) library manifest for consumers:
-#     import third_party/libzcomms/libzcomms.sb
-# All targets are marked `manual` so consumers only build the areas they `use`.
-# Set `set zc_cfg` empty in the importing manifest to disable Control Flow Guard (/guard:cf).
+# libzcomms: simpbuild package manifest (DESIGN of the package system: simpbuildcpp docs/DESIGN.md §10.2).
+# A host requires it once, at the path of its own submodule:
+#     require libzcomms third_party/libzcomms
+# and `use`s the areas it needs. Only targets something uses are built (a package's targets are on demand).
+# zc_ui needs the host's `imgui` target (same Dear ImGui as third_party/imgui). This file holds no tests / examples:
+# those are in simpbuild.sb (standalone build).
 
-set zc_cfg /guard:cf
+# Control Flow Guard by default; `set zc_cfg` (empty) in the host's manifest turns it off.
+default zc_cfg /guard:cf
 
+# Flags for our own targets: the same baseline every consumer uses (x86-64-v2, no exceptions / RTTI, UTF-8).
 flags zc_flags
     cflags /EHs-c- /GR- /clang:-march=x86-64-v2 /clang:-mtune=generic /utf-8 /Zc:__cplusplus $(zc_cfg)
     defines _HAS_EXCEPTIONS=0 WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS
@@ -12,8 +16,11 @@ flags zc_flags
 flags zc_warnings
     cflags /W4 -Wno-missing-field-initializers -Wno-unused-parameter
 
+# Precompiled header of the areas with enough TUs using <windows.h> to pay off (zc_text has no <windows.h>, zc_fs
+# has 4 TUs: measured no gain).
 set zc_pch <windows.h> <string.h> <stdlib.h> <stdio.h>
 
+# One static library per area: src/<area>/*.cpp + *.c, public headers in include/zc, private ones next to the sources.
 lib zc_core
     src src/core/*.cpp src/core/*.c
     public include include
@@ -21,15 +28,13 @@ lib zc_core
     public syslibs kernel32 bcrypt
     use zc_flags zc_warnings
     pch $(zc_pch)
-    manual
 
-lib zc_text
+lib zc_text                                     # pure: no <windows.h>
     src src/text/*.cpp src/text/*.c
     public include include
     include src/text
     public use zc_core
     use zc_flags zc_warnings
-    manual
 
 lib zc_fs
     src src/fs/*.cpp src/fs/*.c
@@ -38,7 +43,6 @@ lib zc_fs
     public use zc_text zc_core
     public syslibs advapi32 shell32 ole32 shlwapi
     use zc_flags zc_warnings
-    manual
 
 lib zc_os
     src src/os/*.cpp src/os/*.c
@@ -48,7 +52,6 @@ lib zc_os
     public syslibs advapi32 shell32 ole32 bcrypt dbghelp
     use zc_flags zc_warnings
     pch $(zc_pch)
-    manual
 
 lib zc_net
     src src/net/*.cpp src/net/*.c
@@ -58,19 +61,28 @@ lib zc_net
     public syslibs winhttp ws2_32 bcrypt crypt32 advapi32
     use zc_flags zc_warnings
     pch $(zc_pch)
-    manual
 
+# Every non-UI area.
+flags zcomms
+    use zc_core zc_text zc_fs zc_os zc_net
+
+# Win32 + D3D11 + Dear ImGui app shell, built against the host's `imgui`.
+lib zc_ui
+    src src/ui/*.cpp src/ui/*.c
+    public include include
+    include src/ui
+    public use zc_core imgui
+    public syslibs d3d11 dxgi dwmapi windowscodecs comdlg32 shell32 ole32 uuid
+    use zc_flags zc_warnings
+    pch $(zc_pch) imgui.h
+
+# Test harness (zc/test.h). lld-link pulls wmain from zc_test_main.lib.
 lib zc_test
     src src/test/test.cpp
     public use zc_core
     use zc_flags zc_warnings
-    manual
 
 lib zc_test_main
     src src/test/test_main.cpp
     public use zc_test
     use zc_flags
-    manual
-
-flags zcomms
-    use zc_core zc_text zc_fs zc_os zc_net
