@@ -47,6 +47,12 @@ Hardening that applies to every app (no option: nothing depends on the old behav
   opened, truncated or followed. Only the name of a temp file left behind by a crash differs from before.
 - `fs_wide` refuses invalid UTF-8 too (and leaves `out` = "" on failure), like `path_wide_long`.
 - `path_dir_of` gives "" when the path doesn't fit in `cap` (before: the folder of the cut path, i.e. an ancestor).
+- `file_read_all` returns null when a `ReadFile` fails (e.g. another process holds an exclusive byte-range lock on
+  the file), as documented for unreadable files (before, ADE: whatever was read until the error, often an empty
+  buffer, which a caller parsed as empty contents and could save defaults over). A file that shrinks while it is read
+  still gives what was read.
+- `path_wide_long` gives a long UNC path whose server name starts with `?` or `.` (`\\?x\share\...`) the `\\?\UNC\`
+  prefix like any other UNC path (before: it was returned unprefixed, so the long path failed).
 - `fs_mkdirs` is a loop instead of a recursion (each level used ~10 KB of stack: a path ~100 levels deep, e.g. from an
   agent tool call, overflowed the stack). Same steps, same error texts.
 - `ATOMIC_OVERWRITE_FALLBACK` opens the target with `FILE_FLAG_OPEN_REPARSE_POINT` + `OPEN_ALWAYS` and truncates it

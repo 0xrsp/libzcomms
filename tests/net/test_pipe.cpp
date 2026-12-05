@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <sddl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -69,7 +70,7 @@ u32 recv_lines(HANDLE h, Vec<char>* out, u32 lines, u32 timeout_ms = 5000) {
     return n;
 }
 
-bool wait_for(volatile LONG* v, LONG want, u32 ms = 3000) {
+bool wait_for(volatile LONG* v, LONG want, u32 ms = 10000) {     // generous: only a failure waits this long
     const u64 end = GetTickCount64() + ms;
     while (*v != want && GetTickCount64() < end) Sleep(5);
     return *v == want;
@@ -155,8 +156,15 @@ TEST(test_pipe_server_echo, "net: pipe server per-client state, names, thread ho
     CHECK(pipe_find(mine, found, sizeof(found)) && !strcmp(found, want));
     CHECK(pipe_find(mine, found, sizeof(found), true));
     CHECK(!pipe_find("zc-test-nothing-like-this-", found, sizeof(found)) && !found[0]);
-    CHECK(wait_for(&e.disconnects, 2) && e.connects == 2);     // pipe_find's two probes came and went
-    const LONG base = e.connects;
+    // pipe_find's two probes came and went. A probe that hung up before the listener's ConnectNamedPipe returned
+    // (ERROR_NO_DATA) never becomes a client, so count them only once stop has joined every thread, then start over.
+    pipe_server_stop(s);
+    CHECKF(e.connects == e.disconnects && e.connects <= 2, "%ld / %ld", e.connects, e.disconnects);
+    memset((void*)&e, 0, sizeof(e));
+    s = pipe_server_start(&cfg, name, sizeof(name));
+    CHECK(s != nullptr);
+    if (!s) return;
+    const LONG base = 0;
 
     HANDLE a = open_sync(name), b = open_sync(name);
     CHECK(a && b);
@@ -164,10 +172,14 @@ TEST(test_pipe_server_echo, "net: pipe server per-client state, names, thread ho
     CHECK(send_str(a, "ld\n\n"));
     Vec<char> ra = {}, rb = {};
     CHECK(recv_lines(a, &ra, 3) == 3 && recv_lines(b, &rb, 1) == 1);
-    // Default framing: CR stripped, blank lines delivered too; each client has its own state.
+    // Default framing: CR stripped, blank lines delivered too; each client has its own state. Ids are handed out on
+    // the server's client threads, so either client may have been numbered first.
+    const LONG id_a = ra.count ? strtol(ra.data, nullptr, 10) : 0;
+    CHECKF(id_a == base + 1 || id_a == base + 2, "%ld", id_a);
+    const LONG id_b = id_a == base + 1 ? base + 2 : base + 1;
     char wa[64], wb[64];
-    snprintf(wa, sizeof(wa), "%ld:hello\n%ld:world\n%ld:\n", base + 1, base + 1, base + 1);
-    snprintf(wb, sizeof(wb), "%ld:x\n", base + 2);
+    snprintf(wa, sizeof(wa), "%ld:hello\n%ld:world\n%ld:\n", id_a, id_a, id_a);
+    snprintf(wb, sizeof(wb), "%ld:x\n", id_b);
     CHECKF(ra.count && !strcmp(ra.data, wa), "%s", ra.data);
     CHECKF(rb.count && !strcmp(rb.data, wb), "%s", rb.data);
     CHECK(wait_for(&e.connects, base + 2) && pipe_server_clients(s) == 2);

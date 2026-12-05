@@ -47,11 +47,14 @@ u32 wide_from_utf8_trunc(wchar_t* out, u32 cap, const char* s) {
     return len;
 }
 
+// A cap above INT_MAX would turn negative and fail the call: no string that long exists, so clamping is exact.
+static int int_cap(u32 cap) { return cap > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)cap; }
+
 u32 utf8_from_wide(char* out, u32 cap, const wchar_t* s) {
     if (!cap) return 0;
     out[0] = 0;
     if (!s || !*s) return 0;
-    const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, out, (int)cap, nullptr, nullptr);
+    const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, out, int_cap(cap), nullptr, nullptr);
     if (n <= 0) { out[0] = 0; return 0; }
     return (u32)n - 1;
 }
@@ -60,7 +63,7 @@ u32 wide_from_utf8(wchar_t* out, u32 cap, const char* s) {
     if (!cap) return 0;
     out[0] = 0;
     if (!s || !*s) return 0;
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap);
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, int_cap(cap));
     if (n <= 0) { out[0] = 0; return 0; }
     return (u32)n - 1;
 }

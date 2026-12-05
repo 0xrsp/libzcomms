@@ -39,6 +39,7 @@ struct HttpCall {
     wchar_t origin_host[256];
     u16 origin_port;
     bool origin_https;
+    bool head;                      // HEAD request: no body whatever Content-Length says
     std::atomic<bool> creds_dropped;    // a redirect to another site went out without them: the call fails
     HttpResult result;
     bool finished;                  // outcome decided; later notifications are ignored
@@ -181,8 +182,39 @@ static void fail(HttpCall* c, u32 err, const char* what) {
     close_call(c);
 }
 
+// WinHTTP ends a body that the server's close cut short of its Content-Length as if it were complete. Not checked
+// for compressed bodies (the length counts the encoded bytes) or responses that have no body.
+static bool body_cut_short(HttpCall* c, u64* want) {
+    const u32 st = c->result.status;
+    if (c->head || st < 200 || st == 204 || st == 304) return false;
+    wchar_t v[64];
+    DWORD size = sizeof(v);
+    if (WinHttpQueryHeaders(c->request, WINHTTP_QUERY_TRANSFER_ENCODING, WINHTTP_HEADER_NAME_BY_INDEX, v, &size,
+                            WINHTTP_NO_HEADER_INDEX))
+        return false;
+    size = sizeof(v);
+    if (WinHttpQueryHeaders(c->request, WINHTTP_QUERY_CONTENT_ENCODING, WINHTTP_HEADER_NAME_BY_INDEX, v, &size,
+                            WINHTTP_NO_HEADER_INDEX) &&
+        _wcsicmp(v, L"identity") != 0)
+        return false;
+    size = sizeof(v);
+    if (!WinHttpQueryHeaders(c->request, WINHTTP_QUERY_CONTENT_LENGTH, WINHTTP_HEADER_NAME_BY_INDEX, v, &size,
+                             WINHTTP_NO_HEADER_INDEX))
+        return false;
+    wchar_t* end = nullptr;
+    *want = _wcstoui64(v, &end, 10);
+    return end != v && c->result.bytes < *want;
+}
+
 static void complete(HttpCall* c) {
     if (c->finished) return;
+    u64 want = 0;
+    if (body_cut_short(c, &want)) {
+        fail(c, ERROR_WINHTTP_CONNECTION_ERROR, "read");
+        snprintf(c->result.error, sizeof(c->result.error), "read: the response ended after %llu of %llu body bytes",
+                 (unsigned long long)c->result.bytes, (unsigned long long)want);
+        return;
+    }
     c->finished = true;
     close_call(c);
 }
@@ -203,6 +235,10 @@ static void on_headers(HttpCall* c) {
     DWORD status = 0, size = sizeof(status);
     WinHttpQueryHeaders(c->request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
                         &status, &size, WINHTTP_NO_HEADER_INDEX);
+    if (status < 100 || status > 999) {     // WinHTTP takes any digits ("000", "024"): status 0 means no response
+        fail(c, ERROR_WINHTTP_INVALID_SERVER_RESPONSE, "receive");
+        return;
+    }
     c->result.status = status;
     if (c->h.on_response) {
         DWORD bytes = 0;
@@ -233,12 +269,12 @@ static void on_read(HttpCall* c, u32 n) {
         complete(c);
         return;
     }
-    c->result.bytes += n;
-    if (c->max_bytes && c->result.bytes > c->max_bytes) {
+    if (c->max_bytes && c->result.bytes + n > c->max_bytes) {      // result.bytes counts delivered bytes only
         fail(c, ERROR_BUFFER_OVERFLOW, "read");
         snprintf(c->result.error, sizeof(c->result.error), "response larger than %u bytes", c->max_bytes);
         return;
     }
+    c->result.bytes += n;
     if (c->h.on_data) c->h.on_data(c->h.user, c->buf, n);
     if (!c->finished) query_data(c);
 }
@@ -471,6 +507,7 @@ static void setup(HttpCall* c, const HttpRequest* r) {
         memcpy(c->origin_host, host, sizeof(host));
         c->origin_port = uc.nPort;
         c->origin_https = uc.nScheme == INTERNET_SCHEME_HTTPS;
+        c->head = !_wcsicmp(method, L"HEAD");
         c->cred_names = credential_names(r->headers);
         // Path + query run together in the source string; cut off any fragment.
         wchar_t* path = uc.dwUrlPathLength ? uc.lpszUrlPath : (uc.dwExtraInfoLength ? uc.lpszExtraInfo : nullptr);

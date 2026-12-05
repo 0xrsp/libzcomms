@@ -193,7 +193,7 @@ static bool find_searchpath_w(const wchar_t* name, const wchar_t* bin_dir, const
     if (!name[0]) return false;
     if (bin_dir && bin_dir[0]) {
         const DWORD n = SearchPathW(bin_dir, name, ext, cap, out, nullptr);
-        if (n > 0 && n < cap) return true;
+        if (n > 0 && n < cap && file_exists_w(out)) return true;
     }
     wchar_t* path = (wchar_t*)malloc(ENV_MAX * sizeof(wchar_t));
     if (!path) return false;
@@ -201,7 +201,7 @@ static bool find_searchpath_w(const wchar_t* name, const wchar_t* bin_dir, const
     const DWORD pn = GetEnvironmentVariableW(L"PATH", path, ENV_MAX);
     if (pn > 0 && pn < ENV_MAX) {
         const DWORD m = SearchPathW(path, name, ext, cap, out, nullptr);
-        ok = m > 0 && m < cap;
+        ok = m > 0 && m < cap && file_exists_w(out);     // SearchPathW also finds directories ("..")
     }
     free(path);
     return ok;
@@ -261,7 +261,7 @@ static bool find_w(const wchar_t* name, u8 search, const wchar_t* bin_dir, const
         }
         default: {
             const DWORD n = SearchPathW(nullptr, name, ext, cap, out, nullptr);
-            return n > 0 && n < cap;
+            return n > 0 && n < cap && file_exists_w(out);
         }
     }
 }

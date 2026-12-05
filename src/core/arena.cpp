@@ -23,8 +23,12 @@ void arena_reset(Arena* a) {
 
 void* arena_push_raw(Arena* a, u64 size, u64 align) {
     if (!align || (align & (align - 1))) return nullptr;
-    const u64 start = (a->used + align - 1) & ~(align - 1);
-    if (start < a->used || start > a->reserved || size > a->reserved - start) return nullptr;
+    // Align the address, not the offset: base is only aligned to the allocation granularity (64 KiB).
+    const u64 addr = (u64)(uintptr_t)a->base + a->used;
+    const u64 aligned = (addr + align - 1) & ~(align - 1);
+    if (aligned < addr) return nullptr;
+    const u64 start = aligned - (u64)(uintptr_t)a->base;
+    if (start > a->reserved || size > a->reserved - start) return nullptr;
     const u64 end = start + size;
     if (end > a->committed) {
         u64 want = (end + COMMIT_GRANULE - 1) & ~(COMMIT_GRANULE - 1);

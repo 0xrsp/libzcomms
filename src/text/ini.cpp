@@ -220,8 +220,8 @@ bool ini_parse_i64(const char* v, i64* out) {
     bool neg = false;
     if (v[i] == '-' || v[i] == '+') neg = v[i++] == '-';
     u64 x;
-    if (v[i] == '-' || v[i] == '+' || !ini_parse_u64(v + i, &x) || x > (u64)INT64_MAX) return false;
-    *out = neg ? -(i64)x : (i64)x;
+    if (v[i] == '-' || v[i] == '+' || !ini_parse_u64(v + i, &x) || x > (u64)INT64_MAX + neg) return false;
+    *out = neg ? (i64)(0 - x) : (i64)x;       // INT64_MIN too (what ini_put_i64 writes for it)
     return true;
 }
 

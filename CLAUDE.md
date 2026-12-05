@@ -15,7 +15,8 @@ about one app. Per-app migration notes: [docs/MIGRATION.md](docs/MIGRATION.md) a
 
 - `include/zc/<name>.h` public headers, included as `"zc/<name>.h"`. Header names are unique across areas.
 - `src/<area>/*.cpp` (+ private `*.h`) → static library `zc_<area>` (CMake globs: no list to edit).
-- `tests/<area>/*.cpp` → `zc-<area>-tests.exe`; all of them → `zcomms-tests.exe`. Harness: `zc/test.h`.
+- `tests/<area>/*.cpp` → `zc-<area>-tests.exe`; all of them → `zcomms-tests.exe`. Harness: `zc/test.h`; fuzz
+  helpers: `tests/fuzz.h` (labels `fuzz: ...`, budget via `ZC_FUZZ_ITERS` / `ZC_FUZZ_SEED`).
 - `examples/*.cpp` → `zc-example-<name>.exe` (zc_ui smoke apps).
 - `third_party/imgui`: Dear ImGui 1.93.1-docking, byte-identical to the apps' copies. Never edited by hand.
 

@@ -70,7 +70,7 @@ return `g.device`.
 | `quiet_errors`: ADE also routes CRT asserts / errors to stderr and sets `SEM_NOGPFAULTERRORBOX`; LW only `_set_error_mode` + `_set_abort_behavior` | `QUIET_ALL` | ADE: `quiet_errors()`. LW: `quiet_errors(QUIET_ABORT)` |
 | WM_DROPFILES: peregrine queues up to 16 wide paths (1024 units, truncating), LW up to 32 | UTF-8 paths, at most `max_files` (default 64); paths longer than PATH_CAP are skipped, never truncated | peregrine: `win_drop_files(wp, cb, user, 16)`, LW: `..., 32)`; convert to wide in the callback if the app keeps wide paths |
 | WM_DROPFILES can be posted by any process on the desktop with a handle of its choosing (or one it had the system allocate here through WM_COPYGLOBALDATA, with its own bytes); every app handed it straight to `DragQueryFileW` / `DragFinish` | the block is checked first (whole `DROPFILES` header, file list inside the block and ended by an empty name); a malformed one is neither read nor freed (0 files) | none needed: the shell's blocks always pass |
-| WM_DPICHANGED `lp` was dereferenced as given (a forged post reaching the window procedure through a modal loop, which the loop's `win_is_forged_post` filter never sees, crashed the app) | an `lp` that isn't readable memory of the process is never read: hardened mode falls back to the scaled current rect, `DPI_TRUST_PARAMS` skips the move | none needed: the system's rect is always readable |
+| WM_DPICHANGED `lp` was dereferenced as given (a forged post reaching the window procedure through a modal loop, which the loop's `win_is_forged_post` filter never sees, crashed the app) | an `lp` that isn't readable memory of the process is never read: hardened mode falls back to the scaled current rect, `DPI_TRUST_PARAMS` skips the move; the hardened size check is done in 64 bits (a readable rect of arbitrary bytes can't overflow it) | none needed: the system's rect is always readable |
 | `to_colorref` wrapped out-of-range channels (1.2 → 0x32) and converted NaN / huge values with undefined behaviour | saturates to 0..255, NaN = 0 | none needed: values in 0..1 give the same COLORREF |
 | WM_GETMINMAXINFO: LW 760 x 480 × DPI, SWT 360 x 200 × (DPI × interface zoom) | — | LW: `win_min_track_size(lp, 760, 480, s_dpi_scale)`; SWT: `win_min_track_size(lp, 360, 200, chrome_scale())` |
 | WM_SETFOCUS mouse position (peregrine only) | — | peregrine: `win_focus_mouse_pos(hwnd)` |
@@ -112,7 +112,8 @@ ADE / SWT: call `wake_init(s_hwnd)` after CreateWindow; `WM_APP_WAKE` keeps its 
 `wake_earliest`; the `ceil` timeout → `wake_timeout_ms(deadline, now)`. The apps' `app_wake` / `app_wake_in` are
 the library's (delete them from `main_gui.cpp`; `app.h` declarations can stay or include `zc/wake.h`).
 Difference: ADE's `app_wake_in` didn't clamp negative delays (SWT did); a negative delay was already due at once,
-so the clamp changes nothing visible. peregrine / LW don't use wake-ups (they poll `busy` every 100 ms).
+so the clamp changes nothing visible. `wake_timeout_ms` with a NaN deadline or `now` returns 0 (the apps' `ceil`
+converted NaN to an integer, undefined). peregrine / LW don't use wake-ups (they poll `busy` every 100 ms).
 
 ### clipboard.h
 
